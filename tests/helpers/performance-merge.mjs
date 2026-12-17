@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { qieqieOutput } from "./physics-timing.mjs";
 
-const dir = resolve(process.argv[2] ?? "test-results/qieqie-full/hz180");
+const dir = resolve(process.argv[2] ?? "test-results/qieqie-full/" + qieqieOutput);
 const ffmpeg = process.env.FFMPEG ??
   resolve("test-results/stage1/tools/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v9.0.2.exe");
 const counts = [1920, 1920, 1922];
@@ -64,6 +65,8 @@ for (const [name, frames] of Object.entries(sheets)) {
 const decoded = run("-copyts", "-i", file, "-map", "0:v:0", "-fps_mode", "passthrough",
   "-enc_time_base", "demux", "-f", "framecrc", "-", ...outputs);
 const hashes = check(decoded, total, false);
+const adjacentDuplicates = hashes.filter((value, i) => i && value === hashes[i-1]).length;
+assert.equal(adjacentDuplicates, 0, "Repeated decoded frames");
 for (const name of Object.keys(sheets)) assert.ok(statSync(resolve(dir, name)).size > 0);
 const seams = joins.map(frame => {
   const crc = hashes.slice(frame - 4, frame + 4);
@@ -73,7 +76,7 @@ const seams = joins.map(frame => {
 const report = {
   file, bytes: statSync(resolve(dir, file)).size, counts, fps, timescale, ticks,
   width: 1920, height: 1080, decodedFrames: hashes.length, durationSeconds: hashes.length / fps,
-  timestampErrors: 0, decodeErrors: 0, seams, sheets,
+  timestampErrors: 0, decodeErrors: 0, adjacentDuplicates, seams, sheets,
 };
 write("merge.json", JSON.stringify(report, null, 2) + "\n");
 console.log(file, report.decodedFrames, "frames checked,", report.durationSeconds, "seconds");

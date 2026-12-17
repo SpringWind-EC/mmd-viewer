@@ -1,13 +1,18 @@
 // Capture only the WebGL canvas from the actual /MMD Manual JSON viewer.
 import { browserTools, ready, duration } from "./helpers/studio.mjs";
+import { qieqieOutput } from "./helpers/physics-timing.mjs";
 import { createServer } from "vite";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 const dir="test-results/qieqie-full/";
-const output=dir+(process.env.CAPTURE_DIR??"hz180")+"/";
+const output=dir+(process.env.CAPTURE_DIR??qieqieOutput)+"/";
+const bake=process.env.BAKE_DIR??qieqieOutput+"/stage";
+const timing=resolve(dir,bake,"timing.json");
+const stable=existsSync(timing)&&Boolean(JSON.parse(readFileSync(timing)).filter);
+const scale=stable?2:1;
 const ff=process.env.FFMPEG??"test-results/stage1/tools/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v9.0.2.exe";
 const part=Number(process.argv[2]??0);
 const cuts=[0,1920,3840,5762];
@@ -26,15 +31,15 @@ try {
     "--enable-gpu","--ignore-gpu-blocklist","--enable-unsafe-swiftshader",
     "--disable-background-timer-throttling","--disable-renderer-backgrounding"
   ]});
-  const page=await browser.newPage({viewport:{width:1920,height:1080}});
+  const page=await browser.newPage({viewport:{width:1920,height:1080},deviceScaleFactor:scale});
   page.on("pageerror",e=>console.error(e));
   page.on("console",e=>{if(e.type()==="error")console.error(e.text().slice(0,170));});
   await page.route("**/api/**",r=>r.fulfill({json:{user:null}}));
   await page.route("**/capture/*",r=>{
     const file=r.request().url().split("/").at(-1);
     if(!["camera.json","secondary.json","secondary.bin","framing.json"].includes(file))return r.abort();
-    const sub=file.startsWith("secondary")?(process.env.BAKE_DIR??"hz180/stage"):
-      file==="framing.json"?"hz180":".";
+    const sub=file.startsWith("secondary")?bake:
+      file==="framing.json"?(stable?dirname(bake):"hz180"):".";
     return r.fulfill({path:resolve(dir,sub,file),contentType:"application/octet-stream"});
   });
   await page.goto(server.resolvedUrls.local[0]+"MMD");
@@ -45,8 +50,9 @@ try {
   await page.getByLabel("Motion JSON file").setInputFiles(resolve(dir+"Cyrene-Qieqie.json"));
   await duration(page,5761/30);
   await page.waitForLoadState("networkidle");
-  const gpu=await page.evaluate(async fixed=>{
+  const gpu=await page.evaluate(async ({fixed,stable,scale})=>{
     const T=await import("/tests/helpers/stage-three.mjs");
+    const {isHem,hemShader}=await import("/tests/helpers/hem-contact.mjs");
     const read=async n=>(await fetch("/capture/"+n)).json();
     const centers=await read("camera.json");
     const framing=fixed?centers.map(()=>fixed):await read("framing.json");
@@ -66,6 +72,10 @@ try {
         if(m.opacity===0)m.visible=false;
         if(m.transparent)m.alphaTest=.01;
         if(m.name.includes("衣後紗"))m.depthWrite=false;
+        if(stable && isHem(m.name)){
+          m.onBeforeCompile=hemShader;
+          m.needsUpdate=true;
+        }
       }
       // Paint an uncluttered twilight cyclorama, without an opaque plane
       // through the heels. The two contact shadows follow the ankle bones.
@@ -112,6 +122,11 @@ try {
         return [o,mesh.skeleton.getBoneByName(name)];
       });
     });
+    // Supersample thin hair, chain links and transparent texture edges. Resolve
+    // the current frame before JPEG encoding, without blending adjacent poses.
+    const hd=document.createElement("canvas");
+    hd.width=1920;hd.height=1080;
+    const resolveFrame=hd.getContext("2d",{alpha:false});
     window.drawFrame=f=>{
       if(f>=cache.length/stride)throw Error("Missing secondary simulation at "+f);
       const canvas=window.__mmdQaCapture(f/5761,({mesh,camera})=>{
@@ -134,10 +149,14 @@ try {
           o.position.z-=2.5;
         }
       });
-      return [canvas.toDataURL("image/jpeg",.975).split(",")[1],window.__mmdQaBones(points)];
+      if(canvas.width!==hd.width*scale||canvas.height!==hd.height*scale){
+        throw Error("Unexpected canvas resolution");
+      }
+      if(scale===2)resolveFrame.drawImage(canvas,0,0,hd.width,hd.height);
+      return [(scale===2?hd:canvas).toDataURL("image/jpeg",.975).split(",")[1],window.__mmdQaBones(points)];
     };
     return gpu;
-  },Number(process.env.FIXED_FOV));
+  },{fixed:Number(process.env.FIXED_FOV),stable,scale});
   console.log("Renderer:",gpu);
   const frames=preview.length?preview:Array.from({length:count},(_,i)=>cuts[part]+i);
   if(!preview.length){
@@ -165,7 +184,7 @@ try {
   if(encoder){
     const exit=once(encoder,"exit");encoder.stdin.end();
     if((await exit)[0]!==0)throw Error("Encoding failed");
-    writeFileSync(output+"capture"+part+".json",JSON.stringify({gpu,frames:frames.length,first:frames[0],last:frames.at(-1),peak}));
+    writeFileSync(output+"capture"+part+".json",JSON.stringify({gpu,scale,bake,frames:frames.length,first:frames[0],last:frames.at(-1),peak}));
   }
   console.log("Peak render discrepancy",peak);
 }finally{

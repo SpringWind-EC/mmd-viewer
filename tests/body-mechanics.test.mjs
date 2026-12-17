@@ -281,6 +281,24 @@ test("authored travel paths and opted-out programs retain their original timing"
   assert.deepEqual(rig.run(program), rig.run({ ...program, mechanics: false }));
 });
 
+test("opted-in travel paths solve the planted leg without replacing the authored foot arc", () => {
+  const plan = planSchema.parse({
+    duration: 1, mechanics: { solveTravel: true },
+    operators: [
+      { type: "travel_path", target: "center", points: [[0,0,0,0], [.5,0,-.65,.3], [1,0,-.2,.6]] },
+      { type: "travel_path", target: "rightFootIk", points: [[0,0,0,0], [.5,0,.8,.6], [1,0,0,1.2]] },
+    ],
+  });
+  assert.ok(rig.load(plan).mechanics);
+  const start = rig.sample(0), mid = rig.sample(.5), end = rig.sample(1);
+  for (const pose of [mid, end]) assert.ok(dist(start.p.左足首D, pose.p.左足首D) < .001);
+  assert.ok(Math.abs(mid.sole.右 - start.sole.右 - .8) < .001);
+  assert.ok(Math.abs(end.p.右足首D[2] - start.p.右足首D[2] - 1.2) < .001);
+  assert.throws(() => rig.load({ ...plan, mechanics: { ...plan.mechanics, planted: true } }), /planted/);
+  const turn = { type: "turn_path", target: "center", points: [[0,0,0,0], [1,0,10,0]] };
+  assert.equal(rig.load({ ...plan, operators: [...plan.operators, turn] }).mechanics, undefined);
+});
+
 test("shoulder follow-through preserves chest-relative wrist targets at arrival", () => {
   for (const side of ["right", "left"]) {
     const s = side === "right" ? "右" : "左";

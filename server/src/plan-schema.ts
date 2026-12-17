@@ -430,6 +430,7 @@ function validateOperatorRelationships(
 
 const strength = z.number().min(0).max(1).optional();
 const mechanics = z.union([z.literal(false), z.object({
+  solveTravel: z.boolean().optional(),
   phrasing: z.strictObject({
     version: z.literal(1), linked: z.boolean().optional(), accent: z.number().min(-.75).max(.75),
     sway: z.number().min(0).max(1), bounce: z.number().min(0).max(1),

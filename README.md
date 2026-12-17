@@ -49,11 +49,23 @@ Open `http://localhost:5173/MMD`. Vite forwards `/api` requests to Fastify on po
 
 ## Using the studio
 
-- **Builder** lets you select a starter, set its duration and adjust intensity where supported. Choose **Apply motion** to play it and load the plan in **Manual JSON**.
-- **Library** opens nine searchable examples. These are local starters. **My profile** holds your private saved plans.
+- **Builder** lets you set any starter to 0.5–5 seconds and choose Mild, Medium or Strong. **Apply motion** plays the result and opens its timed operators for editing in **Manual JSON**. Reapplying Builder regenerates the selected preset, so save any manual changes you want to keep first.
+- **Library** opens nine locally authored motions. **My profile** saves the resolved programs. Older saved action plans still play with their original movements.
 - **Manual JSON** accepts pasted text, dropped JSON files and the file picker. Ctrl/⌘ + Enter applies the editor. Use the reset icon to load the current plan back into the editor. Large files play directly without filling the text area.
 - **Playback** supports scrubbing, jumping to either end, repeat and preview speed. Space toggles playback when a field or button does not have focus. Preview speed does not change the exported motion. Use **Save** to name and store a plan in your profile. Download raw keyframes as VMD before leaving or refreshing the app.
 - **Guide** in the header explains camera controls, generation and saving. Use the menu on mobile. To review the built UI locally, run `npm.cmd run build` and `npm.cmd run preview` with the API running.
+
+### Library movements
+
+The [catalog](src/starters.ts) supplies both Library and Builder. Each [program](src/starters/) schedules overlapping body, hand and foot movements as fractions of its duration. The resulting JSON stores times in seconds.
+
+| Group | What to look for |
+| --- | --- |
+| Gestures | Friendly wave lifts the right hand, waves twice and lowers it. Gentle bow shifts the hips back and pauses before straightening. Switch to Cyrene to see the two fingers in Peace sign. |
+| Movement | Run forward travels from behind the origin to a two-foot stop. Dance sway shifts the hips and lets the wrists follow. Low crouch reaches both arms out as the hips sit back. |
+| Combat | Fight stance steps into a left lead. Quick jab extends and retracts the left hand. Uppercut dips and drives the bent right arm up. Both strikes recover to guard. |
+
+The run uses `mechanics.solveTravel` to solve the legs against authored foot and center paths. Existing paths keep their original playback unless explicitly opted in. AI continuation cannot use a travel path as its starting pose. Below one second the run uses two strides, and below 1.4 seconds the sway uses two weight shifts. A short wave keeps both wrist cycles with a simpler forearm arc.
 
 ## Inspecting poses
 

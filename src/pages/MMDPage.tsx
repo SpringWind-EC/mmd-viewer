@@ -26,12 +26,13 @@ import "./mmdPage.css";
 const DevLab = import.meta.env.DEV ? lazy(() => import("../dev/DevLab")) : null;
 
 interface Props {
+  active: boolean;
   lab?: boolean;
   draft: MotionDraft;
   setDraft: Dispatch<SetStateAction<MotionDraft>>;
 }
 
-export default function MMDPage({ draft, setDraft, lab = false }: Props) {
+export default function MMDPage({ draft, setDraft, active, lab = false }: Props) {
   const [inspect, setInspect] = useState(true);
   const [inspector, setInspector] = useState<Inspector | null>(null);
   const seekAfterLoad = useRef<{ motion: unknown; time: number } | null>(null);
@@ -63,13 +64,16 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
   const lightModel = useRef<(mannequin: boolean) => void>(() => {});
   const stage = useRef<ReturnType<typeof studioStage> | null>(null);
   const transport = useRef<Transport>({ time: 0, duration: 0, playing: false, speed: 1, loop: false });
-  const firstPreview = useRef(draft.revision === 0 && draft.plan === initialClip.plan);
+  const firstPreview = useRef(draft.openId === 0 && draft.plan === initialClip.plan);
+  const opened = useRef(draft.openId);
+  const setRendering = useRef<(visible: boolean) => void>(() => {});
 
   useEffect(() => {
+    if (!active) return;
     const exit = (e: KeyboardEvent) => { if (e.key === "Escape") setFocus(false); };
     window.addEventListener("keydown", exit);
     return () => window.removeEventListener("keydown", exit);
-  }, []);
+  }, [active]);
 
   useEffect(() => { stage.current?.setGrid(grid); }, [grid]);
 
@@ -106,7 +110,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
 
     const camera = new THREE.PerspectiveCamera(
       45,
-      mount.clientWidth / mount.clientHeight,
+      mount.clientHeight ? mount.clientWidth / mount.clientHeight : window.innerWidth / window.innerHeight,
       1,
       1000
     );
@@ -137,7 +141,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
     renderer.domElement.style.touchAction = "none";
     renderer.domElement.style.pointerEvents = "auto";
 
-    mountRef.current.appendChild(renderer.domElement);
+    mount.appendChild(renderer.domElement);
 
     // =========================
     // Orbit Controls
@@ -279,7 +283,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
     loaderRef.current = loader;
     helperRef.current = helper;
 
-    loader.loadWithAnimation(
+    const loadModel = () => loader.loadWithAnimation(
       "/models/cyrene.pmx",
       "/motions/motion.vmd",
       (mmd) => {
@@ -386,6 +390,9 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
       }
     );
 
+    // Strict Mode immediately cleans up its first setup. Avoid starting a second PMX load.
+    queueMicrotask(() => { if (!disposed) loadModel(); });
+
     // =========================
     // Animation Loop
     // =========================
@@ -460,13 +467,27 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
       controls.update();
     };
 
+    let rendering = false;
     const animate = () => {
+      if (!rendering || capturing || disposed) return;
       animationFrameId = requestAnimationFrame(animate);
       updatePose();
       renderer.render(scene, camera);
     };
 
-    animate();
+    setRendering.current = visible => {
+      if (visible === rendering) return;
+      rendering = visible;
+      if (visible) {
+        // Discard elapsed time spent browsing other pages.
+        clock.start();
+        resize();
+        animate();
+      } else {
+        cancelAnimationFrame(animationFrameId);
+        clock.stop();
+      }
+    };
 
     if (import.meta.env.DEV) {
       // Offline captures need an atomic seek, PMX solve and canvas readback.
@@ -506,6 +527,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
 
     return () => {
       disposed = true;
+      setRendering.current = () => {};
 
       observer.disconnect();
       stage.current?.dispose();
@@ -540,14 +562,29 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
       meshRef.current = null;
       nativeMixerRef.current = null;
 
-      if (
-        mountRef.current &&
-        renderer.domElement.parentElement === mountRef.current
-      ) {
-        mountRef.current.removeChild(renderer.domElement);
-      }
+      renderer.domElement.remove();
     };
   }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const sync = () => setRendering.current(!document.hidden);
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      setRendering.current(false);
+    };
+  }, [active]);
+
+  useEffect(() => {
+    if (opened.current === draft.openId) return;
+    opened.current = draft.openId;
+    firstPreview.current = false;
+    setPending(draft.plan ? { plan: draft.plan } : null);
+    setControlsOpen(true);
+    setFocus(false);
+  }, [draft.openId, draft.plan]);
 
   // =========================
   // Load AI / Manual Motion
@@ -567,7 +604,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
       }
       if (title) {
         firstPreview.current = false;
-        setDraft(current=>({plan:pendingPlan,title,revision:current.revision+1}));
+        setDraft(current => ({plan:pendingPlan, title, openId:current.openId}));
       }
       setSchedule(pending.schedule);
       setMotionData(next);
@@ -685,7 +722,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
   const cameraAngles = { Perspective: -.26, Front: 0, Left: Math.PI / 2, Back: Math.PI, Right: -Math.PI / 2 };
   return (
     <div className={focus ? "studio focus" : "studio"}>
-      <SiteHeader/>
+      {active && <SiteHeader/>}
       <main className="workbench">
         <div className="viewer">
           <div className="viewport">
@@ -702,7 +739,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
               </aside>
               <div className="view-tools row">
                 <Tooltip title="Camera views"><IconButton aria-label="Camera views" onClick={e => setCameraAnchor(e.currentTarget)}><Camera size={18}/><ChevronDown size={13}/></IconButton></Tooltip>
-                <Menu anchorEl={cameraAnchor} open={!!cameraAnchor} onClose={() => setCameraAnchor(null)}>
+                <Menu anchorEl={cameraAnchor} open={active && !!cameraAnchor} onClose={() => setCameraAnchor(null)}>
                   {Object.entries(cameraAngles).map(([label, angle]) => <MenuItem key={label} onClick={() => {cameraView.current(angle);setCameraAnchor(null);}}>{label}</MenuItem>)}
                 </Menu>
                 <Tooltip title="Floor grid"><IconButton aria-label="Floor grid" aria-pressed={grid} onClick={() => setGrid(!grid)}><Grid2X2 size={17}/></IconButton></Tooltip>
@@ -717,7 +754,7 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
               <span className="row mouse-tips"><Mouse size={15}/>Drag to orbit <i/> Scroll to zoom</span>
             </div>
           </div>
-          <Timeline transport={transport.current} title={draft.title} download={downloadVMD} savable={!!draft.plan} focus={focus}/>
+          {active && <Timeline transport={transport.current} title={draft.title} download={downloadVMD} savable={!!draft.plan} focus={focus}/>}
         </div>
         <div id="motion-input" className={lab ? "dev-tools" : undefined} hidden={!controlsOpen}
           onInputCapture={() => {
@@ -739,18 +776,21 @@ export default function MMDPage({ draft, setDraft, lab = false }: Props) {
             </div>
           </>}
           <div hidden={lab && inspect} className="composer-content">
-          <MotionComposer key={fixtureRevision} collapse={() => setControlsOpen(false)}
+          <MotionComposer key={draft.openId + ":" + fixtureRevision} collapse={() => setControlsOpen(false)}
             onMotionGenerated={(motion,title) => {
+              // A late file read or AI response must not replace a newer library selection.
+              if (opened.current !== draft.openId) return;
               if (!motion.duration || !Number.isFinite(motion.duration) || motion.duration <= 0 || motion.keyframes.length < 2 ||
                 motion.keyframes.some(frame => !Number.isFinite(frame?.time))) throw Error("Use a positive duration and at least two timed keyframes.");
               firstPreview.current = false;
               setPending(null);
-              setDraft(current => ({title, revision:current.revision+1, plan:null, raw:motion}));
+              setDraft(current => ({title, openId:current.openId, plan:null, raw:motion}));
               setMotionData(motion);
               setPlaybackError(null);
             }}
             schedule={schedule}
             onPlanGenerated={(fragment,title,description) => {
+              if (opened.current !== draft.openId) return;
               const plan = completePlan(draft.plan,fragment);
               const valid = planSchema.safeParse(plan);
               if (!valid.success) throw Error("Check the plan’s durations, operators and targets. " + valid.error.issues[0].message);

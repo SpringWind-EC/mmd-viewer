@@ -16,9 +16,14 @@ await studio(undefined, async ({ page }) => {
         renderer.setSize(480, 480, false);
         camera.aspect = 1;
         camera.updateProjectionMatrix();
-        const angle = type === "run_forward" ? 1.14 : type === "bow" ? .9 : type === "left_jab" ? .92 : -.46;
-        camera.position.set(31 * Math.sin(angle), 3, 31 * Math.cos(angle));
-        camera.lookAt(0, type === "wave_right" || type === "photo_peace_sign" ? 1.5 : .2, 0);
+        const angle = ({
+          run_forward: 1.14, bow: .9, left_jab: .92, right_uppercut: -.85,
+          photo_peace_sign: -.08, dance_sway: -.1, crouch: -.95,
+        })[type] ?? -.46;
+        const z = type === "run_forward" ? -2 : 0;
+        const y = type === "crouch" ? -2 : type === "bow" ? -1 : .2;
+        camera.position.set(31 * Math.sin(angle), 3, z + 31 * Math.cos(angle));
+        camera.lookAt(0, y, z);
       });
       const data = canvas.toDataURL("image/webp", .93).split(",")[1];
       window.__mmdQaCapture(null);

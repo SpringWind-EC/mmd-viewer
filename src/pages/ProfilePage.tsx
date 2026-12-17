@@ -85,7 +85,7 @@ export default function ProfilePage({ draft, setDraft }: { draft: MotionDraft; s
   }
 
   function openPlan(item: SavedPlan) {
-    setDraft((current) => ({ plan: item.plan, title: item.title, revision: current.revision + 1 }));
+    setDraft((current) => ({ plan: item.plan, title: item.title, openId: current.openId + 1 }));
     navigate("/MMD");
   }
 

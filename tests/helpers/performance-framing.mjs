@@ -1,16 +1,20 @@
 // Compute vertical field of view for the complete dance, including simulated
 // hair and dress. Accept an optional secondary-cache subdirectory.
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MathUtils, Matrix4, PerspectiveCamera, Vector3 } from "three";
 import { Parser } from "three/examples/jsm/libs/mmdparser.module.js";
 import { makeRig } from "./motion-rig.mjs";
+import { qieqieOutput } from "./physics-timing.mjs";
+import { isHem, settleHem } from "./hem-contact.mjs";
 
 const dir = "test-results/qieqie-full";
-const cache = process.argv[2] ?? "hz180/stage";
-const output = process.argv[3] ?? (cache === "hz180/stage" ? "hz180" : ".");
+const cache = process.argv[2] ?? qieqieOutput + "/stage";
+const output = process.argv[3] ?? join(cache, "..");
 const read = name => JSON.parse(readFileSync(join(dir, name)));
+const timing = join(cache, "timing.json");
+const stable = existsSync(join(dir, timing)) && Boolean(read(timing).filter);
 const centers = read("camera.json");
 const indices = read(join(cache, "secondary.json"));
 const binary = readFileSync(join(dir, cache, "secondary.bin"));
@@ -22,10 +26,16 @@ const motion = rig.load(read("Cyrene-Qieqie.json"));
 assert.equal(centers.length, Math.round(motion.duration * 30) + 1);
 const { skeleton, geometry } = rig.mesh;
 const pmx = new Parser().parsePmx(Uint8Array.from(readFileSync(model)).buffer, true);
-const visible = new Set();
+const visible = new Set(), hem = new Uint8Array(geometry.attributes.position.count);
 for (const group of geometry.groups) {
-  if (pmx.materials[group.materialIndex].diffuse[3] === 0) continue;
-  for (let i = group.start; i < group.start + group.count; i++) visible.add(geometry.index.getX(i));
+  const material = pmx.materials[group.materialIndex];
+  if (material.diffuse[3] === 0) continue;
+  const settle = stable && isHem(material.name);
+  for (let i = group.start; i < group.start + group.count; i++) {
+    const v = geometry.index.getX(i);
+    visible.add(v);
+    if (settle) hem[v] = 1;
+  }
 }
 const vertices = [...visible];
 const { position, skinIndex, skinWeight } = geometry.attributes;
@@ -62,7 +72,9 @@ function projectedRadius([x, z], frame) {
       py += w * (a * m[k + 1] + b * m[k + 5] + c * m[k + 9] + m[k + 13]);
       pz += w * (a * m[k + 2] + b * m[k + 6] + c * m[k + 10] + m[k + 14]);
     }
-    point.set(px, py, pz).applyMatrix4(projection);
+    point.set(px, py, pz);
+    if (hem[v]) settleHem(point);
+    point.applyMatrix4(projection);
     radius = Math.max(radius, Math.abs(point.x), Math.abs(point.y));
   }
   return radius;

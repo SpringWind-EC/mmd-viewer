@@ -4,6 +4,8 @@ import type { FingerJointName, FingerName } from "./primitives";
 export type MotionSide = "right" | "left" | "both";
 
 export interface MechanicsOptions {
+  // Opt authored center and foot paths into calibrated leg IK.
+  solveTravel?: boolean;
   phrasing?: { version: 1; linked?: boolean; accent: number; sway: number; bounce: number };
   balance?: number;
   coordination?: number;

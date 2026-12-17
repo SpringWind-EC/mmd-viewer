@@ -31,15 +31,19 @@ export function planMechanics(
   mesh: SkinnedMesh | undefined,
   timing: (op: MotionOperator) => { startTime: number; endTime: number },
 ): Mechanics | undefined {
+  // Fitted paths already describe their own joint motion. Only use the
+  // calibrated leg solve on paths authored as controller targets for IK.
+  const solveTravel = plan.mechanics && plan.mechanics.solveTravel;
   if (
     !mesh ||
     plan.mechanics === false ||
     plan.loop ||
-    !plan.operators.some((op) => relevant.test(op.type) || (plan.poseSpace && op.type === "oscillate")) ||
+    !plan.operators.some((op) => relevant.test(op.type) || (plan.poseSpace && op.type === "oscillate") ||
+      (solveTravel && op.type === "travel_path")) ||
     plan.operators.some(
       (op) =>
         op.type === "turn_path" ||
-        op.type === "travel_path" ||
+        (op.type === "travel_path" && !solveTravel) ||
         (op.type === "move_effector" && /knee/.test(op.region)),
     )
   )
@@ -50,7 +54,9 @@ export function planMechanics(
     .map((o) => ({ ...o, ...timing(o), planted: (plan.mechanics || {}).planted }))
     .sort((a, b) => a.startTime - b.startTime);
   const options = plan.mechanics ?? {};
-  if (options.planted && ops.some((o) => o.type === "place_foot" && Object.values(o.offset).some(Boolean)))
+  if (options.planted && ops.some((o) =>
+    (o.type === "place_foot" && Object.values(o.offset).some(Boolean)) ||
+    (o.type === "travel_path" && o.target !== "center" && o.points.some(([, x, y, z]) => x || y || z))))
     throw Error(
       "A planted stance cannot include foot translation. Remove the placement or release the stance.",
     );
@@ -272,7 +278,8 @@ function solveSection(
       (op.type === "move_effector" && op.effector.endsWith("_hand")),
   );
   const turnOps = ops.filter((op) => op.type === "turn_body");
-  const bodyExplicit = has("place_body") || has("shift_weight");
+  const bodyExplicit = has("place_body") || has("shift_weight") ||
+    ops.some(op => op.type === "travel_path" && op.target === "center");
   const torsoExplicit = has("pose_torso") || has("pose_spine") || has("pose_waist");
   const add = (name: string) => names.add(name);
   for (const n of [

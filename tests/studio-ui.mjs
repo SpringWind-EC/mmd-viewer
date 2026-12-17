@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { studio, ready, duration } from "./helpers/studio.mjs";
-import { starters } from "../src/starters.ts";
+import { buildStarter, starters } from "../src/starters.ts";
 
-const out = "test-results/ui/";
+const out = process.env.STUDIO_UI_OUT ?? "test-results/ui/";
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 await studio(async () => { throw Error("Unexpected generation request"); }, async ({ page, url }) => {
   const errors = [];
@@ -25,7 +25,7 @@ await studio(async () => { throw Error("Unexpected generation request"); }, asyn
   await shot("builder");
   await click("Manual JSON");
   const edited = JSON.parse(await page.locator("#motion-json").inputValue());
-  assert.equal(edited.actions[0].intensity, "strong");
+  assert.deepEqual(edited, buildStarter({clip: starters[0], seconds: 3.1, intensity: "strong"}));
   await click("Go to start");
   await click("Play");
   await click("Pause");
@@ -80,9 +80,9 @@ await studio(async () => { throw Error("Unexpected generation request"); }, asyn
   await shot("library");
   await click("Combat");
   await page.getByRole("searchbox").fill("jab");
-  assert.equal(await page.locator(".clip").count(), 1);
+  assert.equal(await page.locator(".collection .clip").count(), 1);
   await click("Open Quick jab");
-  await ready(page);
+  await page.waitForSelector("[data-model=cyrene]");
   await duration(page, 1.5);
   await page.getByText("My profile").click();
   await page.getByLabel("Current draft name").fill("Test motion");

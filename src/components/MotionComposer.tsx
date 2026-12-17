@@ -8,7 +8,7 @@ import { planContext, segmentsOf } from "../engine/PlanChain";
 import { isRawVmdJson, rawVmdJsonToMotion } from "../engine/RawVmdMotion";
 import type { MotionData } from "../engine/MotionTracks";
 import { StarterCard } from "../pages/LibraryPage";
-import { starters, type Starter } from "../starters";
+import { buildStarter, matchStarter, starters, type Starter } from "../starters";
 import Builder, { settingsFor } from "./Builder";
 import JsonEditor, { shortcut } from "./JsonEditor";
 import "./motionPanel.css";
@@ -69,18 +69,18 @@ export default function MotionComposer({ onMotionGenerated, onPlanGenerated, pla
     if (isRawVmdJson(parsed)) {
       onMotionGenerated(rawVmdJsonToMotion(parsed), filename || "VMD keyframes");
     } else if (parsed && (Array.isArray(parsed.actions) || Array.isArray(parsed.operators) || Array.isArray(parsed.segments))) {
-      const match = starters.find(clip => JSON.stringify(clip.plan) === JSON.stringify(parsed));
-      onPlanGenerated(parsed, filename || match?.name || (parsed.segments ? "Manual sequence" : "Manual plan"));
+      const match = matchStarter(parsed);
+      onPlanGenerated(parsed, filename || match?.clip.name || (parsed.segments ? "Manual sequence" : "Manual plan"));
+      if (match) setSettings(match);
     } else if (Array.isArray(parsed?.keyframes)) {
       onMotionGenerated(parsed, filename || "Manual keyframes");
     } else throw Error("Expected a motion plan, sequence, keyframes or converted VMD JSON.");
   }
 
   function build() {
-    const { clip, seconds, intensity } = settings;
-    const plan = { duration: seconds, actions: [{ type: clip.type, ...(clip.type !== "bow" && { intensity }) }] };
     void run(() => {
-      onPlanGenerated(plan, clip.name);
+      const plan = buildStarter(settings);
+      onPlanGenerated(plan, settings.clip.name);
       setJson(JSON.stringify(plan, null, 2));
     });
   }

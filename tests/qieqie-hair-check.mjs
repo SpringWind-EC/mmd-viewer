@@ -6,10 +6,11 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { Quaternion, Vector3 } from "three";
 import { makeRig } from "./helpers/motion-rig.mjs";
+import { qieqieOutput } from "./helpers/physics-timing.mjs";
 
 const root = "test-results/qieqie-full";
 const read = name => JSON.parse(readFileSync(join(root, name)));
-const [baseline = ".", trial = "hz180", count = "5762"] = process.argv.slice(2);
+const [baseline = "hz180", trial = qieqieOutput, count = "5762"] = process.argv.slice(2);
 const frames = Number(count), fps = 30;
 assert(Number.isInteger(frames) && frames >= 105 && frames <= 5762);
 if (frames !== 5762) assert(process.argv[3], "Supply a separate trial directory");

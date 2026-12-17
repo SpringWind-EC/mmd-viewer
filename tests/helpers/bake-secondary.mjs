@@ -1,9 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { MMDPhysics } from "three/examples/jsm/animation/MMDPhysics.js";
 import { makeRig, passage, readVmd } from "./motion-rig.mjs";
-import { motionFps, physicsDt, physicsHz, physicsSteps } from "./physics-timing.mjs";
+import { motionFps, physicsDt, physicsHz, physicsSteps, qieqieOutput } from "./physics-timing.mjs";
+import { cyreneConstraints, configureCyreneSolver } from "./cyrene-physics.mjs";
+import { floorY } from "./hem-contact.mjs";
 
 // Ammo's bundled UMD build needs a CommonJS environment under Node.
 const require = createRequire(import.meta.url);
@@ -28,11 +30,10 @@ function addFloor(world, y) {
 
 // Type 2 bodies drive the bone's rotation. Let the joint hold the simulated
 // root in place instead of resetting its position after each Bullet step.
-// The rear hair is handled separately by the spring chains in qieqie-hair.
 function bypassPositionCorrection(physics, matches) {
   const roots = [];
   for (const [index, body] of physics.bodies.entries()) {
-    if (body.params.type !== 2 || !body.bone || !matches(body.bone)) continue;
+    if (body.params.type !== 2 || !body.bone || !matches(body.bone, index)) continue;
     if (typeof body._setPositionFromBone !== "function") {
       throw Error("MMDPhysics no longer exposes the type 2 position correction");
     }
@@ -46,6 +47,8 @@ function bypassPositionCorrection(physics, matches) {
 
 const bypassHair = process.env.BYPASS_HAIR_POSITION === "1";
 const bypassAccessories = process.env.BYPASS_ACCESSORY_POSITION === "1";
+const legacy = bypassHair || bypassAccessories || process.env.DISABLE_UPPER_BODY ||
+  process.env.LEGACY_PHYSICS === "1";
 
 // A single chronological pass avoids restarting cloth and hair at render cuts.
 async function bake(source, out, last, firstPose, model) {
@@ -78,15 +81,24 @@ async function bake(source, out, last, firstPose, model) {
     }
     if (!disabledColliders.length) throw Error("No upper-body colliders found");
   }
-  const physics = new MMDPhysics(rig.mesh, rigidBodies, constraints, {
+  const plan = !legacy && (!model || resolve(model) === resolve("public/models/cyrene.pmx"))
+    ? cyreneConstraints(rigidBodies, constraints) : null;
+  const physics = new MMDPhysics(rig.mesh, rigidBodies, plan?.constraints ?? constraints, {
     unitStep: physicsDt, maxStepNum: physicsSteps,
   });
+  // Do this before warmup. Moving a constrained body back to the bone after
+  // every solve injects energy into the next step, even with a stationary pose.
+  const solver = plan && {
+    ...configureCyreneSolver(physics),
+    anchored: bypassPositionCorrection(physics, (_, index) => plan.anchored.has(index)),
+    removedBraces: plan.removedBraces,
+  };
   const bypassedHairRoots = bypassHair ? bypassPositionCorrection(physics,
     bone => bone.parent?.name === "頭" && /刘海|侧长?髪|翘髪/.test(bone.name)) : [];
   // Select the moving accessories by bone, leaving body and skirt physics alone.
   const bypassedAccessoryRoots = bypassAccessories ? bypassPositionCorrection(physics,
     bone => /^(?:[左右][上下]袖|[左右]?发饰|[左右][长短]头纱|手环|耳环|颈花)/.test(bone.name)) : [];
-  addFloor(physics.world, -0.3);
+  addFloor(physics.world, floorY);
   const indices = [...new Set(rigidBodies.filter((r) => r.type && r.boneIndex >= 0).map((r) => r.boneIndex))];
   const motion = passage(readVmd(source), 0, last);
   rig.load(motion);
@@ -129,16 +141,17 @@ async function bake(source, out, last, firstPose, model) {
     motionFps, physicsHz, physicsSteps, frames: last + 1, firstPose,
     simulatedSteps: physicsSteps * (last + 1), collisionMask: mask, disabledColliders,
     bypassedHairRoots, bypassedAccessoryRoots,
+    ...(solver && { solver }),
   }, null, 2));
 }
 const [
   source = "public/NoCommercial.vmd",
-  out = "test-results/qieqie-full/hz180/bullet",
+  out = `test-results/qieqie-full/${qieqieOutput}/bullet`,
   last = "5761",
   firstPose = "1",
   model,
 ] = process.argv.slice(2);
-if ((process.env.DISABLE_UPPER_BODY || bypassHair || bypassAccessories) && !process.argv[3]) {
+if ((legacy || model) && !process.argv[3]) {
   throw Error("Supply a separate output directory for the physics test");
 }
 await bake(source, out, Number(last), Number(firstPose), model);
