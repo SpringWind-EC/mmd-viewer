@@ -17,7 +17,7 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
     credentials: "same-origin",
     ...options,
-    headers: { "Content-Type": "application/json", ...options?.headers },
+    headers: options?.body ? { "Content-Type": "application/json", ...options.headers } : options?.headers,
   }).catch(() => { throw new Error("Cannot reach the API server. Check the connection or use Manual JSON."); });
   if (response.status === 204) return undefined as T;
   const body = await response.json().catch(() => {

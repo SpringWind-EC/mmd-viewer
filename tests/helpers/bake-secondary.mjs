@@ -26,6 +26,27 @@ function addFloor(world, y) {
   world.addRigidBody(floor, -1, -1);
 }
 
+// Type 2 bodies drive the bone's rotation. Let the joint hold the simulated
+// root in place instead of resetting its position after each Bullet step.
+// The rear hair is handled separately by the spring chains in qieqie-hair.
+function bypassPositionCorrection(physics, matches) {
+  const roots = [];
+  for (const [index, body] of physics.bodies.entries()) {
+    if (body.params.type !== 2 || !body.bone || !matches(body.bone)) continue;
+    if (typeof body._setPositionFromBone !== "function") {
+      throw Error("MMDPhysics no longer exposes the type 2 position correction");
+    }
+    // Instance override only. Keep the library, joints and collision filters intact.
+    body._setPositionFromBone = () => {};
+    roots.push({ index, name: body.bone.name });
+  }
+  if (!roots.length) throw Error("No matching type 2 roots found for position bypass");
+  return roots;
+}
+
+const bypassHair = process.env.BYPASS_HAIR_POSITION === "1";
+const bypassAccessories = process.env.BYPASS_ACCESSORY_POSITION === "1";
+
 // A single chronological pass avoids restarting cloth and hair at render cuts.
 async function bake(source, out, last, firstPose, model) {
   if (!Number.isInteger(last) || !Number.isInteger(firstPose) || firstPose < 0 || last < firstPose) {
@@ -60,6 +81,11 @@ async function bake(source, out, last, firstPose, model) {
   const physics = new MMDPhysics(rig.mesh, rigidBodies, constraints, {
     unitStep: physicsDt, maxStepNum: physicsSteps,
   });
+  const bypassedHairRoots = bypassHair ? bypassPositionCorrection(physics,
+    bone => bone.parent?.name === "頭" && /刘海|侧长?髪|翘髪/.test(bone.name)) : [];
+  // Select the moving accessories by bone, leaving body and skirt physics alone.
+  const bypassedAccessoryRoots = bypassAccessories ? bypassPositionCorrection(physics,
+    bone => /^(?:[左右][上下]袖|[左右]?发饰|[左右][长短]头纱|手环|耳环|颈花)/.test(bone.name)) : [];
   addFloor(physics.world, -0.3);
   const indices = [...new Set(rigidBodies.filter((r) => r.type && r.boneIndex >= 0).map((r) => r.boneIndex))];
   const motion = passage(readVmd(source), 0, last);
@@ -102,6 +128,7 @@ async function bake(source, out, last, firstPose, model) {
   writeFileSync(join(out, "timing.json"), JSON.stringify({
     motionFps, physicsHz, physicsSteps, frames: last + 1, firstPose,
     simulatedSteps: physicsSteps * (last + 1), collisionMask: mask, disabledColliders,
+    bypassedHairRoots, bypassedAccessoryRoots,
   }, null, 2));
 }
 const [
@@ -111,7 +138,7 @@ const [
   firstPose = "1",
   model,
 ] = process.argv.slice(2);
-if (process.env.DISABLE_UPPER_BODY && !process.argv[3]) {
-  throw Error("Supply a separate output directory for the collision test");
+if ((process.env.DISABLE_UPPER_BODY || bypassHair || bypassAccessories) && !process.argv[3]) {
+  throw Error("Supply a separate output directory for the physics test");
 }
 await bake(source, out, Number(last), Number(firstPose), model);

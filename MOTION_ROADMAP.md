@@ -6,15 +6,15 @@ Make a requested gesture recognizable, keep it moving smoothly through intermedi
 
 | Field | State |
 | --- | --- |
-| Updated | 2026-12-16 |
-| Active task | **Stage 5 complete and approved by the user on 2026-12-16.** The user approved Stage 4 on 2026-12-16 and accepted Stage 3 on 2026-12-15. |
-| Completed | [Movement library and results](#stage-5-library-and-results). Generate Motion Plan expands reusable entries into saved operators with numeric style settings. Manual JSON, earlier saved plans, independent channels and VMD remain available. |
-| Changed application files | `public/MotionPlanPrompt.txt`, `server/src/{choreography,movement-library,plan-schema}.ts`, `src/components/ChatPanel.tsx`, `src/pages/MMDPage.tsx`, `src/engine/{PlanChain,MotionCompiler,MotionProgram,BodyMechanics,LegMechanics}.ts`. |
-| Changed tests and evidence | `server/test/movement-library.test.ts`, `tests/movement-library.test.mjs`, `tests/stage5-{viewer,verify,acceptance,replay,reference,capture,regression}.mjs`, `tests/stage4-{viewer,verify,capture,review,clothing}.mjs`, `tests/helpers/{movement-fixtures,movement-unseen,capture-comparison,studio-generation,verify-choreography}.mjs`, this roadmap and local `test-results/stage5/`. |
-| Automated | Node 22.14.0. Baseline 99 motion and 16 server tests. Final `npm.cmd run test:motion` 108/108, `npm.cmd run test:server` 18/18, `npm.cmd run check:server` and `npm.cmd run build` passed with the existing Vite chunk warning. [Viewer](test-results/stage5/viewer.json), [storage and VMD](test-results/stage5/verification.json), [90 prior controls](test-results/stage5/regression.json) and [40 playback runs](test-results/stage5/playback.json) passed. |
-| Visual inspection | I reviewed the [six-second](test-results/stage5/six.mp4) and [four-second](test-results/stage5/four.mp4) comparisons and variants at normal and half speed. The resting arm settles closer to the body, the step loads earlier and the wave follows through. The faster lift still looks brisk. |
-| Remaining | Brief negative estimated balance margins in variants, one rejected live continuation, rushed live timing, limited source coverage for matching, no cloth simulation or second distinct calibrated rig. |
-| Next action | Await the user's next motion request. Use the [approved Stage 5 comparisons](test-results/stage5/review.html) as the baseline. |
+| Updated | 2026-12-17 |
+| Active task | MUI studio redesign and development-only pose inspection are ready for user review. [Stage 5](#stage-5-library-and-results) remains approved on 2026-12-16. No new motion stage or deployment. |
+| Completed | Responsive viewer, Builder, AI and Manual JSON composer, nine local starters, timeline, camera controls, account pages and [Dev lab](README.md#dev-lab-for-codex-and-local-debugging). The lab uses the same PMX solve, local fixtures, frame stepping, pinned comparisons and PNG/JSON export. |
+| Changed application files | `package*.json`, `public/{favicon.svg,previews/}`, `src/{App,main}.tsx`, `src/{theme,starters}.ts`, `src/style.css`, `src/components/` (replaced ChatPanel), `src/pages/`, `src/dev/`, `src/services/api.ts`, `src/types/{motion-draft.ts,three-mmd.d.ts}`. |
+| Checks and docs | `tests/{studio-ui,dev-lab,starter-previews}.mjs`, `tests/helpers/movement-fixtures.d.mts`, README and roadmap. Node 22.24.0. `npm.cmd run test:motion` 108/108, `npm.cmd run test:server` 18/18, `npm.cmd run check:server` and `npm.cmd run build` passed. Dev tools excluded from bundle. |
+| Browser checks | Chrome with isolated accounts passed `node --import tsx tests/studio-ui.mjs`, `node --import tsx tests/dev-lab.mjs`, and [mocked Stage 5 viewer replay](test-results/ui/verify/viewer.json) with output redirected to preserve prior evidence. Verified equal pose at frame 72/30 Hz and 288/120 Hz, [pin deltas](test-results/ui/lab/report.json), saved-plan replay, VMD download and reimport. No paid generation. |
+| Visual inspection | Reviewed [built studio](test-results/ui/preview.png), [mobile](test-results/ui/studio-390.png), [library](test-results/ui/library.png), account screens and [Dev lab](test-results/ui/lab/natural4.png). Adjusted mobile toolbar clearance, thumbnail framing and character lighting. User approval pending. |
+| Remaining | Vite warns about chunks over 500 kB. Lab sampling excludes baked secondary physics. Previous motion limitations and [approved comparisons](test-results/stage5/review.html) remain unchanged. |
+| Next action | Review the local Builder and Dev lab with the user before further UI work. |
 
 ### How to resume and update this file
 

@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync } from "node:fs";
+import { studio, duration, manual, ready } from "./helpers/studio.mjs";
+
+const out = "test-results/ui/lab/";
+mkdirSync(out, {recursive:true});
+await studio(async () => { throw Error("Lab fixtures must run offline"); }, async ({ page, url }) => {
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.setDefaultTimeout(12000);
+  const click = name => page.getByRole("button", {name, exact:true}).click();
+  const choose = async (name, option) => {
+    await page.getByRole("combobox", {name}).click();
+    await page.getByRole("option", {name:option, exact:true}).click();
+    await page.getByRole("listbox").waitFor({state:"hidden"});
+  };
+  const download = async (button, name) => {
+    const saving = page.waitForEvent("download");
+    await click(button);
+    const file = await saving;
+    await file.saveAs(out + name);
+    return readFileSync(out + name);
+  };
+  const shot = name => page.screenshot({path:out + name + ".png",fullPage:true,animations:"disabled"});
+  const frame = page.locator("#lab-frame");
+  try {
+    await page.goto(url + "dev?fixture=natural4&frame=72&hz=30");
+    await ready(page);
+    await duration(page,4);
+    await page.waitForFunction(() => document.getElementById("lab-frame")?.value === "72");
+    await shot("natural4");
+    const joint = "左手首";
+    const result = await page.evaluate(name => {
+      const lab = window.__mmdLab;
+      const start = lab.sample([name]);
+      const position = window.__mmdQaBones([name])[name];
+      const quaternion = window.__mmdQaBoneRotations([name])[name];
+      const other = lab.seek(0,30,[name]);
+      const repeat = lab.seek(288,120,[name]);
+      return {start, other, repeat, position, quaternion, found:lab.listBones().includes(name)};
+    },joint);
+    assert.ok(result.found);
+    assert.equal(result.start.time,2.4);
+    assert.deepEqual(result.start.bones[joint], {position:result.position, quaternion:result.quaternion});
+    assert.deepEqual(result.repeat, result.start);
+    assert.notDeepEqual(result.other.bones, result.start.bones);
+    await click("Pin baseline");
+    await click("Next frame");
+    assert.equal(await frame.inputValue(),"73");
+    await click("Previous frame");
+    assert.equal(await frame.inputValue(),"72");
+    await frame.fill("24");
+    await frame.press("Enter");
+    const report = JSON.parse(await download("Pose JSON","report.json"));
+    assert.equal(report.frame,24);
+    assert.equal(report.time,.8);
+    assert.equal(report.fixture,"natural4");
+    assert.equal(report.baseline.time,2.4);
+    assert.deepEqual(report.baseline.bones[joint],result.start.bones[joint]);
+    const displacement = report.bones[joint].position.map((p,i) => p-result.position[i]);
+    assert.ok(Math.abs(Math.hypot(...displacement)-report.delta[joint].distance) < 1e-8);
+    assert.ok(report.delta[joint].distance > .1);
+    const png = await download("Frame PNG","frame.png");
+    assert.equal(png.subarray(1,4).toString(),"PNG");
+    assert.ok(png.readUInt32BE(16) > 100 && png.readUInt32BE(20) > 100);
+    await choose("Test motion","natural6");
+    await duration(page,6);
+    await choose("Sample rate","120 Hz");
+    await frame.fill("432");
+    await frame.press("Enter");
+    assert.equal(await page.evaluate(() => window.__mmdLab.sample().time),3.6);
+    await choose("Bone group","Feet");
+    await page.getByText("L toe", {exact:true}).waitFor();
+    await shot("pinned");
+    await click("Clear baseline");
+    await click("Composer");
+    const plan = JSON.parse(await page.locator("#motion-json").inputValue());
+    assert.equal(plan.segments.reduce((total,s) => total + s.duration,0),6);
+    await manual(page,{duration:2, actions:[{type:"wave_right"}]});
+    await duration(page,2);
+    await click("Inspect");
+    const motion = await page.evaluate(() => window.__mmdLab.seek(30,30,["頭"]));
+    assert.equal(motion.time,1);
+    assert.ok(motion.bones["頭"].position.every(Number.isFinite));
+    await page.getByRole("link",{name:"Studio",exact:true}).click();
+    await page.waitForFunction(() => !window.__mmdLab);
+    assert.deepEqual(errors,[]);
+    console.log("Dev lab deep link, deterministic seek, frame step, pin, JSON/PNG, fixtures and composer passed");
+  } catch (cause) {
+    await shot("failed");
+    console.error(await page.locator("body").innerText(),errors);
+    throw cause;
+  }
+});

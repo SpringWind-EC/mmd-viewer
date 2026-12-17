@@ -1,0 +1,23 @@
+.dev-tools { display: flex; flex-direction: column; }
+.dev-tools[hidden],.dev-tools [hidden] { display: none; }
+.lab-switch { display: flex; padding: 7px 16px 0; border-bottom: 1px solid var(--line); }
+.lab-switch .MuiButton-root { flex: 1; border-radius: 0; color: var(--muted); }
+.lab-switch .MuiButton-root[aria-pressed=true] { color: var(--accent); box-shadow: inset 0 -2px currentColor; }
+.lab-panel { padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+.lab-panel h1 { font-size: 18px; }
+.lab-panel h1 svg,.lab-panel output,.lab-panel p.baseline { color: var(--accent); }
+.lab-group { display: grid; gap: 8px; }
+.lab-panel label { font-weight: 580; font-size: 13px; }
+.lab-panel p { font-size: 12px; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
+.lab-panel table,.lab-panel output { font: 12px/1.55 Consolas,monospace; }
+.lab-panel table { border-collapse: collapse; width: 100%; }
+.lab-panel th,.lab-panel td { padding: 4px 2px; text-align: right; border-bottom: 1px solid var(--line); }
+.lab-panel th { font-weight: 500; color: var(--muted); }
+.lab-panel th:first-child { text-align: left; overflow-wrap: anywhere; max-width: 76px; }
+.lab-panel .frame-step .MuiSelect-select { min-width: 53px; }
+.lab-panel .MuiButton-root { padding-inline: 10px; }
+@media(max-width: 390px) {
+  .lab-panel { padding-inline: 10px; }
+  .lab-panel table { font-size: 10px; }
+  .lab-panel .frame-step { gap: 3px; }
+}

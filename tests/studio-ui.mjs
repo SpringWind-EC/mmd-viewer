@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { studio, ready, duration } from "./helpers/studio.mjs";
+import { starters } from "../src/starters.ts";
+
+const out = "test-results/ui/";
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+await studio(async () => { throw Error("Unexpected generation request"); }, async ({ page, url }) => {
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text().slice(0, 250)); });
+  const click = name => button(page, name).click();
+  const shot = async name => {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: out + name + ".png", fullPage: true });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, name);
+  };
+  await duration(page, 3);
+  await shot("studio");
+  await click("Builder");
+  await shot("builder-start");
+  await click("Strong");
+  await page.getByRole("slider", { name: "Duration in seconds" }).press("ArrowRight");
+  await click("Apply motion");
+  await duration(page, 3.1);
+  await shot("builder");
+  await click("Manual JSON");
+  const edited = JSON.parse(await page.locator("#motion-json").inputValue());
+  assert.equal(edited.actions[0].intensity, "strong");
+  await click("Go to start");
+  await click("Play");
+  await click("Pause");
+  await click("Repeat");
+  await page.getByRole("combobox", {name: "Playback speed"}).click();
+  await page.getByRole("option", {name: "0.5×"}).click();
+  await click("Go to end");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Motion timeline"]').value === "3.1");
+  await page.getByRole("slider", {name: "Motion timeline"}).press("Home");
+  await page.waitForFunction(() => document.querySelector('[aria-label="Motion timeline"]').value === "0");
+  await click("Floor grid");
+  await click("Camera views");
+  await page.getByRole("menuitem", { name: "Front" }).click();
+  await click("Reset view");
+  await click("Focus view");
+  await page.keyboard.press("Escape");
+  await click("Hide controls");
+  await click("Show controls");
+  // Legacy capture scripts set a full-window view before applying the next clip via CDP.
+  await page.evaluate(() => {
+    window.__mmdQaView(0, Math.PI / 2, 1, 36);
+  });
+  await page.locator("#motion-json").waitFor({state:"hidden"});
+  await page.evaluate(() => {
+    const field = document.querySelector("#motion-json");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, '{"duration":2,"actions":[{"type":"nod"}]}');
+    field.dispatchEvent(new Event("input", {bubbles:true}));
+  });
+  await click("Apply JSON Motion");
+  await duration(page,2);
+  await page.locator("#motion-json").fill("{");
+  await click("Apply JSON Motion");
+  await page.getByRole("alert").waitFor();
+  await duration(page, 2);
+  await click("Load current plan");
+  assert.equal(JSON.parse(await page.locator("#motion-json").inputValue()).actions[0].type, "nod");
+  await click("Open Quick jab");
+  await duration(page, 1.5);
+  await click("AI");
+  await click("Friendly wave");
+  assert.equal(await page.locator("#motion-prompt").inputValue(), starters[0].prompt);
+  await shot("ai");
+  await click("Manual JSON");
+  await page.getByLabel("Motion JSON file").setInputFiles({
+    name: "test.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(starters[4].plan)),
+  });
+  await duration(page, 4);
+  await click("Cyrene");
+  await page.waitForSelector("[data-model=cyrene]");
+  await shot("cyrene");
+  await page.getByRole("link", { name: "Library", exact: true }).click();
+  await shot("library");
+  await click("Combat");
+  await page.getByRole("searchbox").fill("jab");
+  assert.equal(await page.locator(".clip").count(), 1);
+  await click("Open Quick jab");
+  await ready(page);
+  await duration(page, 1.5);
+  await page.getByText("My profile").click();
+  await page.getByLabel("Current draft name").fill("Test motion");
+  await click("Save plan");
+  await page.getByText("Motion plan saved to your library.").waitFor();
+  await shot("profile");
+  await click("Rename Test motion");
+  await page.getByLabel("Plan name").fill("Renamed");
+  await click("Save");
+  await click("Delete Renamed");
+  await click("Delete");
+  await page.getByText("Plan deleted.").waitFor();
+  await click("Sign out");
+  await page.locator("#auth-email").waitFor();
+  await shot("login");
+  await page.goto(url+"signup");
+  await page.locator("#auth-confirm").waitFor();
+  await shot("signup");
+  await page.goto(url+"MMD");
+  await ready(page);
+  await shot("guest");
+  for (const [width, height] of [[1440,900],[1280,720],[1024,768],[390,844],[320,640]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await shot("studio-"+width);
+  }
+  await click("Open menu");
+  await page.getByText("Guide", { exact: true }).last().click();
+  await page.getByText("Studio guide").waitFor();
+  await page.keyboard.press("Escape");
+  assert.deepEqual(errors, []);
+  console.log("Studio, viewport, library, file input, profile and responsive checks passed");
+});

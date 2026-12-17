@@ -88,7 +88,8 @@ function inspect(cache) {
       f >= i * Math.floor(frames / 3) && (i === 2 || f < (i+1) * Math.floor(frames / 3))).length),
   };
   for (const [key, list] of Object.entries(groups)) {
-    const angles = list.map(b => turns(data, b, frames));
+    const jumpFrames = new Set();
+    const angles = list.map(b => turns(data, b, frames, jumpFrames));
     const v = sections[key];
     const arrays = Array.from({ length: 3 }, () => new Float64Array(3 * v.length));
     const point = new Vector3();
@@ -118,6 +119,8 @@ function inspect(cache) {
     const first = excursions.filter(e => e.frame < 104);
     summary[key] = {
       bones: list.length, vertices: v.length,
+      anyJumpFrames: jumpFrames.size,
+      firstJumpFrames: [...jumpFrames].sort((a, b) => a - b).slice(0, 12),
       jumps: angles.reduce((a, b) => a + b.jumps, 0),
       returns: angles.reduce((a, b) => a + b.returns, 0),
       vertexSpikeFrames: excursions.filter(e => e.peak > .25).length,

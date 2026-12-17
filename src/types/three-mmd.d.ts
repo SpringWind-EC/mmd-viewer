@@ -11,7 +11,9 @@ declare module "three/examples/jsm/loaders/MMDLoader.js" {
     loadWithAnimation(
       modelPath: string,
       vmdPath: string,
-      onLoad: (result: any) => void
+      onLoad: (result: any) => void,
+      onProgress?: (event: ProgressEvent) => void,
+      onError?: (event: ErrorEvent | Error) => void
     ): void;
   }
 }

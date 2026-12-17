@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import type { Inspector } from "../dev/DevLab";
 import * as THREE from "three";
 import { MMDLoader } from "three/examples/jsm/loaders/MMDLoader.js";
 import { MMDAnimationHelper } from "three/examples/jsm/animation/MMDAnimationHelper.js";
@@ -10,19 +11,31 @@ import { constraintNotice } from "../engine/MotionTracks";
 import { compileMotionPlan, compileMotionSequence } from "../engine/MotionCompiler";
 import { completePlan } from "../engine/PlanChain";
 import { planSchema } from "../../server/src/plan-schema";
-import ChatPanel from "../components/ChatPanel";
+import MotionComposer from "../components/MotionComposer";
+import { Button, CircularProgress, IconButton, Menu, MenuItem, Tooltip } from "@mui/material";
+import { Box, Camera, ChevronDown, Grid2X2, Maximize, Minimize, Mouse, PanelRightOpen, RotateCcw, UserRound } from "lucide-react";
+import Timeline, { type Transport } from "../components/Timeline";
+import { initialClip } from "../starters";
+import { studioStage } from "./stage";
 import SiteHeader from "../components/SiteHeader";
 import { VMDExporter } from "../engine/VMDExporter";
 import type { PlanData } from "../services/api";
 import type { MotionDraft } from "../types/motion-draft";
 import "./mmdPage.css";
 
+const DevLab = import.meta.env.DEV ? lazy(() => import("../dev/DevLab")) : null;
+
 interface Props {
+  lab?: boolean;
   draft: MotionDraft;
   setDraft: Dispatch<SetStateAction<MotionDraft>>;
 }
 
-export default function MMDPage({ draft, setDraft }: Props) {
+export default function MMDPage({ draft, setDraft, lab = false }: Props) {
+  const [inspect, setInspect] = useState(true);
+  const [inspector, setInspector] = useState<Inspector | null>(null);
+  const seekAfterLoad = useRef<{ motion: unknown; time: number } | null>(null);
+  const [fixtureRevision, setFixtureRevision] = useState(0);
   const playerRef = useRef<any>(null);
   const mountRef = useRef<HTMLDivElement>(null);
   const ikSolverRef = useRef<any>(null);
@@ -32,21 +45,39 @@ export default function MMDPage({ draft, setDraft }: Props) {
   const meshRef = useRef<any>(null);
   const nativeMixerRef = useRef<THREE.AnimationMixer | null>(null);
 
-  const [motionData, setMotionData] = useState<any>(null);
-  const [pending, setPending] = useState<{plan:PlanData; title?:string; schedule?:string} | null>(draft.plan ? {plan:draft.plan} : null);
+  const [motionData, setMotionData] = useState<any>(draft.raw ?? null);
+  const [pending, setPending] = useState<{plan:PlanData; title?:string; schedule?:string; seekSeconds?:number} | null>(draft.plan ? {plan:draft.plan} : null);
   const [schedule,setSchedule] = useState<string>();
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [playerVersion, setPlayerVersion] = useState(0);
-  const [showMannequin, setShowMannequin] = useState(import.meta.env.DEV);
+  const [showMannequin, setShowMannequin] = useState(() => import.meta.env.DEV &&
+    !(lab && new URLSearchParams(location.search).get("model") === "cyrene"));
   const [mannequin, setMannequin] = useState<THREE.Group | null>(null);
   const [modelFailed, setModelFailed] = useState(false);
-  const [controlsOpen, setControlsOpen] = useState(() =>
-    !import.meta.env.DEV || window.innerWidth > 1024);
+  const [controlsOpen, setControlsOpen] = useState(true);
+  const [focus, setFocus] = useState(false);
+  const [grid, setGrid] = useState(true);
+  const [cameraAnchor, setCameraAnchor] = useState<HTMLElement | null>(null);
+  const [loadingError, setLoadingError] = useState("");
+  const cameraView = useRef<(azimuth: number) => void>(() => {});
+  const lightModel = useRef<(mannequin: boolean) => void>(() => {});
+  const stage = useRef<ReturnType<typeof studioStage> | null>(null);
+  const transport = useRef<Transport>({ time: 0, duration: 0, playing: false, speed: 1, loop: false });
+  const firstPreview = useRef(draft.revision === 0 && draft.plan === initialClip.plan);
+
+  useEffect(() => {
+    const exit = (e: KeyboardEvent) => { if (e.key === "Escape") setFocus(false); };
+    window.addEventListener("keydown", exit);
+    return () => window.removeEventListener("keydown", exit);
+  }, []);
+
+  useEffect(() => { stage.current?.setGrid(grid); }, [grid]);
 
   useEffect(() => {
     if (!mannequin || !meshRef.current) return;
     mannequin.visible = showMannequin;
     meshRef.current.visible = !showMannequin;
+    lightModel.current(showMannequin);
   }, [mannequin, showMannequin]);
 
   useEffect(() => {
@@ -59,15 +90,15 @@ export default function MMDPage({ draft, setDraft }: Props) {
     let releaseMannequin: (() => void) | undefined;
     let sortedPmxBonesData: any[] | null = null;
 
-    const previousBodyOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const mount = mountRef.current;
+    const clockState = transport.current;
 
     // =========================
     // Scene
     // =========================
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x18282b);
+    stage.current = studioStage(scene);
 
     // =========================
     // Camera
@@ -75,25 +106,27 @@ export default function MMDPage({ draft, setDraft }: Props) {
 
     const camera = new THREE.PerspectiveCamera(
       45,
-      window.innerWidth / window.innerHeight,
+      mount.clientWidth / mount.clientHeight,
       1,
       1000
     );
 
-    if (import.meta.env.DEV) camera.position.set(0, 3, Math.max(34, 18 / camera.aspect));
-    else camera.position.set(0, 15, 40);
 
     // =========================
     // Renderer
     // =========================
 
-    const renderer = new THREE.WebGLRenderer({
-      antialias: true,
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    } catch {
+      stage.current.dispose();
+      setLoadingError("WebGL is unavailable. Enable hardware acceleration and reload the studio.");
+      return;
+    }
 
-    renderer.setPixelRatio(window.devicePixelRatio);
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.shadowMap.enabled = true;
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+    renderer.setSize(mount.clientWidth, mount.clientHeight, false);
 
     renderer.domElement.style.display = "block";
     renderer.domElement.style.position = "absolute";
@@ -131,12 +164,30 @@ export default function MMDPage({ draft, setDraft }: Props) {
     controls.minPolarAngle = 0;
     controls.maxPolarAngle = Math.PI;
 
-    controls.target.set(0, import.meta.env.DEV ? 1.5 : 10, 0);
-    controls.update();
+    const home = -0.26;
+    cameraView.current = (azimuth) => {
+      controls.target.set(0, 1.1, 0);
+      const distance = Math.max(34, 21 / camera.aspect);
+      camera.position.copy(controls.target).add(
+        new THREE.Vector3().setFromSphericalCoords(distance, 1.39, azimuth));
+      controls.update();
+    };
+    cameraView.current(home);
+
+    let capturing = false;
+    function resize() {
+      const width = capturing ? window.innerWidth : mount.clientWidth;
+      const height = capturing ? window.innerHeight : mount.clientHeight;
+      if (!width || !height) return;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height, false);
+    }
 
     if (import.meta.env.DEV) {
       Object.assign(window, {
         __mmdQaView: (azimuth: number, polar: number, targetY = 10, radius = 40, targetX = 0, targetZ = 0) => {
+          setFocus(true);
           controls.minDistance = Math.min(controls.minDistance, radius);
           controls.target.set(targetX, targetY, targetZ);
           camera.position.copy(controls.target).add(
@@ -199,7 +250,7 @@ export default function MMDPage({ draft, setDraft }: Props) {
     const ambient = new THREE.AmbientLight(0xffffff, 0.45);
     scene.add(ambient);
 
-    const hemiLight = new THREE.HemisphereLight(0xf2fdff, 0x4b6556, 1.2);
+    const hemiLight = new THREE.HemisphereLight(0xf2fdff, 0x81729b, 1.2);
     scene.add(hemiLight);
 
     //Do not cast shadow 
@@ -207,22 +258,17 @@ export default function MMDPage({ draft, setDraft }: Props) {
     dir.position.set(-30, 50, 25);
     scene.add(dir);
 
-    // =========================
-    // Ground
-    // =========================
-
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(200, 200),
-      new THREE.MeshStandardMaterial({
-        color: 0x243936,
-      })
-    );
-
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -10;
-    floor.receiveShadow = true;
-
-    scene.add(floor);
+    const rim = new THREE.DirectionalLight(0xc8beff, 1.65);
+    rim.position.set(15, 15, -20);
+    scene.add(rim);
+    // Toon materials on the PMX include ambient color. Give them a softer key.
+    lightModel.current = mannequin => {
+      ambient.intensity = mannequin ? .45 : .22;
+      hemiLight.intensity = mannequin ? 1.2 : .66;
+      dir.intensity = mannequin ? 1.5 : .85;
+      rim.intensity = mannequin ? 1.65 : .82;
+    };
+    lightModel.current(false);
 
     // =========================
     // MMD Setup
@@ -233,21 +279,19 @@ export default function MMDPage({ draft, setDraft }: Props) {
     loaderRef.current = loader;
     helperRef.current = helper;
 
-    console.log("Starting MMD load...");
-
     loader.loadWithAnimation(
       "/models/cyrene.pmx",
       "/motions/motion.vmd",
       (mmd) => {
-        if (disposed) {
-          console.warn("MMD load finished after cleanup. Ignoring stale load.");
-          return;
-        }
-
-        console.log("MMD loaded successfully:", mmd);
+        if (disposed) return;
 
         mesh = mmd.mesh;
         meshRef.current = mesh;
+        for (const material of mesh.material) {
+          material.emissiveIntensity = .55;
+          if (material.opacity === 0) material.visible = false;
+          if (material.transparent) material.alphaTest = .01;
+        }
 
         mesh.castShadow = true;
         mesh.receiveShadow = true;
@@ -256,18 +300,19 @@ export default function MMDPage({ draft, setDraft }: Props) {
         mesh.position.set(0, -10, 0);
 
         scene.add(mesh);
-        if (import.meta.env.DEV) {
-          mesh.visible = false;
+        {
+          mesh.visible = !import.meta.env.DEV;
           import("../engine/Mannequin").then(async ({ loadMannequin, disposeMannequin }) => {
             if (disposed) return;
             const display = await loadMannequin(mesh);
             if (disposed) return disposeMannequin(display);
+            display.traverse(child => { if (child instanceof THREE.GridHelper) child.visible = false; });
             scene.add(display);
             releaseMannequin = () => disposeMannequin(display);
             setMannequin(display);
           }).catch((error) => {
             if (disposed) return;
-            console.error("Could not load development mannequin", error);
+            console.error("Could not load mannequin", error);
             mesh.visible = true;
             setModelFailed(true);
           });
@@ -322,6 +367,22 @@ export default function MMDPage({ draft, setDraft }: Props) {
           physics: false,
         });
         setPlayerVersion((version) => version + 1);
+        if (import.meta.env.DEV) setInspector({
+          mesh,
+          seek(seconds) {
+            qaProgress = null;
+            clockState.playing = false;
+            clockState.time = seconds;
+            updatePose();
+            renderer.render(scene, camera);
+          },
+          image() {
+            renderer.render(scene, camera);
+            return renderer.domElement.toDataURL("image/png");
+          },
+        });
+      }, undefined, () => {
+        if (!disposed) setLoadingError("Couldn’t load the model. Check the local model files and reload.");
       }
     );
 
@@ -352,11 +413,22 @@ export default function MMDPage({ draft, setDraft }: Props) {
       } else {
         // Then apply your generated/manual motion.
         const player = playerRef.current;
-        player?.update(
-          qaProgress === null || !player.motion
-            ? undefined
-            : qaProgress * (player.motion.duration ?? 0)
-        );
+        if (player?.motion) {
+          if (qaProgress === null && clockState.playing) {
+            clockState.time += delta * clockState.speed;
+            if (clockState.time >= clockState.duration) {
+              if (clockState.loop) clockState.time %= clockState.duration;
+              else {
+                clockState.time = clockState.duration;
+                clockState.playing = false;
+              }
+            }
+          }
+          const time = qaProgress === null ? clockState.time : qaProgress * clockState.duration;
+          if (qaProgress !== null) clockState.time = time;
+          // MotionPlayer wraps a loop at exactly duration. Expose its final pose when scrubbing.
+          player.update(qaProgress === null && player.motion.loop && time === clockState.duration ? time - 1e-8 : time);
+        }
       }
 
       // Then solve PMX grants/IK in MMD bone order after controller bones move.
@@ -407,6 +479,11 @@ export default function MMDPage({ draft, setDraft }: Props) {
         }) => void) => {
           cancelAnimationFrame(animationFrameId);
           qaProgress = progress;
+          // Offline captures use the requested viewport dimensions independently of the editor.
+          if (capturing !== (progress !== null)) {
+            capturing = progress !== null;
+            resize();
+          }
           if (progress === null) return animate();
           updatePose();
           prepare?.({ mesh, scene, camera, renderer });
@@ -420,14 +497,8 @@ export default function MMDPage({ draft, setDraft }: Props) {
     // Resize Support
     // =========================
 
-    const onResize = () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    };
-
-    window.addEventListener("resize", onResize);
+    const observer = new ResizeObserver(resize);
+    observer.observe(mount);
 
     // =========================
     // Cleanup
@@ -436,8 +507,9 @@ export default function MMDPage({ draft, setDraft }: Props) {
     return () => {
       disposed = true;
 
-      window.removeEventListener("resize", onResize);
-      document.body.style.overflow = previousBodyOverflow;
+      observer.disconnect();
+      stage.current?.dispose();
+      stage.current = null;
 
       cancelAnimationFrame(animationFrameId);
 
@@ -489,11 +561,19 @@ export default function MMDPage({ draft, setDraft }: Props) {
         ? compileMotionSequence(pendingPlan, meshRef.current)
         : compileMotionPlan(pendingPlan, meshRef.current);
       const notice = constraintNotice(next);
-      if (title) setDraft(current=>({plan:pendingPlan,title,revision:current.revision+1}));
+      if (pending.seekSeconds !== undefined) {
+        seekAfterLoad.current = { motion: next, time: pending.seekSeconds };
+        setFixtureRevision(n => n + 1);
+      }
+      if (title) {
+        firstPreview.current = false;
+        setDraft(current=>({plan:pendingPlan,title,revision:current.revision+1}));
+      }
       setSchedule(pending.schedule);
       setMotionData(next);
       setPlaybackError(notice);
     } catch (error) {
+      seekAfterLoad.current = null;
       setPlaybackError(error instanceof Error ? error.message : "Could not resolve motion plan.");
     }
   }, [pending, playerVersion,setDraft]);
@@ -543,8 +623,25 @@ export default function MMDPage({ draft, setDraft }: Props) {
       return;
     }
 
-    playerRef.current.loadMotion(motionData);
-  }, [motionData, playerVersion]);
+    try {
+      playerRef.current.loadMotion(motionData);
+      if (window.innerWidth <= 860 && mountRef.current && mountRef.current.getBoundingClientRect().top < 0) {
+        window.scrollTo(0, 0);
+      }
+      Object.assign(transport.current, {
+        duration: motionData.duration, loop: !!motionData.loop,
+        time: firstPreview.current ? initialClip.pose * motionData.duration : 0,
+        playing: !firstPreview.current,
+      });
+      firstPreview.current = false;
+      if (seekAfterLoad.current && seekAfterLoad.current.motion === motionData) {
+        inspector?.seek(Math.min(motionData.duration, seekAfterLoad.current.time));
+        seekAfterLoad.current = null;
+      }
+    } catch (error) {
+      setPlaybackError(error instanceof Error ? error.message : "Unable to play this motion.");
+    }
+  }, [motionData, playerVersion, inspector]);
 
   // =========================
   // UI
@@ -561,7 +658,13 @@ export default function MMDPage({ draft, setDraft }: Props) {
       return;
     }
 
-    const vmd = VMDExporter.export(motionData, playerRef.current);
+    let vmd;
+    try { vmd = VMDExporter.export(motionData, playerRef.current); }
+    catch (error) {
+      setPlaybackError(error instanceof Error ? error.message : "Unable to export VMD.");
+      setControlsOpen(true);
+      return;
+    }
     const safeBuffer = new Uint8Array(vmd);
 
     const blob = new Blob([safeBuffer], {
@@ -578,43 +681,71 @@ export default function MMDPage({ draft, setDraft }: Props) {
     URL.revokeObjectURL(url);
   };
 
+  const ready = playerVersion > 0 && (mannequin || modelFailed);
+  const cameraAngles = { Perspective: -.26, Front: 0, Left: Math.PI / 2, Back: Math.PI, Right: -Math.PI / 2 };
   return (
-    <>
-      <SiteHeader overlay />
-      {/* Three.js Canvas */}
-      <div ref={mountRef} className="mmd-stage" />
-
-      {import.meta.env.DEV && (
-        <aside className="model-view" aria-label="Development model"
-          data-model={modelFailed ? "cyrene" : !mannequin ? "loading" : showMannequin ? "mannequin" : "cyrene"}>
-          {modelFailed ? <span role="alert">Mannequin unavailable · Showing Cyrene</span>
-            : !mannequin ? <span role="status">Loading mannequin…</span> : <>
-              <div role="group" aria-label="Display model">
-                <button type="button" aria-pressed={showMannequin}
-                  onClick={() => setShowMannequin(true)}>Mannequin</button>
-                <button type="button" aria-pressed={!showMannequin}
-                  onClick={() => setShowMannequin(false)}>Cyrene</button>
+    <div className={focus ? "studio focus" : "studio"}>
+      <SiteHeader/>
+      <main className="workbench">
+        <div className="viewer">
+          <div className="viewport">
+            <div ref={mountRef} className="mmd-stage" />
+            {!ready && <div className="stage-status row" role={loadingError ? "alert" : "status"}>
+              {loadingError || <><CircularProgress size={20}/>Loading model…</>}
+            </div>}
+            <div className="stage-bar row between">
+              <aside className="model-view row" aria-label="Display model"
+                data-model={!ready ? "loading" : mannequin && showMannequin ? "mannequin" : "cyrene"}>
+                {!modelFailed && <Button startIcon={<Box size={15}/>} aria-pressed={showMannequin} onClick={() => setShowMannequin(true)}>Mannequin</Button>}
+                <Button startIcon={<UserRound size={15}/>} aria-pressed={!showMannequin || modelFailed} onClick={() => setShowMannequin(false)}>Cyrene</Button>
+                {modelFailed && <span role="alert">Mannequin unavailable</span>}
+              </aside>
+              <div className="view-tools row">
+                <Tooltip title="Camera views"><IconButton aria-label="Camera views" onClick={e => setCameraAnchor(e.currentTarget)}><Camera size={18}/><ChevronDown size={13}/></IconButton></Tooltip>
+                <Menu anchorEl={cameraAnchor} open={!!cameraAnchor} onClose={() => setCameraAnchor(null)}>
+                  {Object.entries(cameraAngles).map(([label, angle]) => <MenuItem key={label} onClick={() => {cameraView.current(angle);setCameraAnchor(null);}}>{label}</MenuItem>)}
+                </Menu>
+                <Tooltip title="Floor grid"><IconButton aria-label="Floor grid" aria-pressed={grid} onClick={() => setGrid(!grid)}><Grid2X2 size={17}/></IconButton></Tooltip>
+                <Tooltip title="Reset view"><IconButton aria-label="Reset view" onClick={() => cameraView.current(cameraAngles.Perspective)}><RotateCcw size={17}/></IconButton></Tooltip>
+                <Tooltip title="Focus view"><IconButton aria-label="Focus view" onClick={() => setFocus(true)}><Maximize size={17}/></IconButton></Tooltip>
+                {!controlsOpen && <Button onClick={() => setControlsOpen(true)} aria-expanded={false} startIcon={<PanelRightOpen size={16}/>}>Show controls</Button>}
               </div>
-              {showMannequin && <div className="model-sides">
-                <span>Right</span><span>Left</span>
-              </div>}
-            </>}
-        </aside>
-      )}
-
-      {/* Chat UI Overlay */}
-      <div className="mmd-controls">
-        {import.meta.env.DEV && (
-          <button type="button" className="controls-toggle" aria-expanded={controlsOpen}
-            aria-controls="motion-input" onClick={() => setControlsOpen(!controlsOpen)}>
-            {controlsOpen ? "Hide controls" : "Show controls"}
-          </button>
-        )}
-        <div id="motion-input" hidden={!controlsOpen}>
-          <ChatPanel
-            onMotionGenerated={(motion) => {
+            </div>
+            {focus && <Tooltip title="Exit focus view (Esc)"><IconButton className="exit-focus" aria-label="Exit focus view" onClick={() => setFocus(false)}><Minimize/></IconButton></Tooltip>}
+            <div className="stage-bottom row between">
+              <div>{mannequin && showMannequin && <div className="model-sides row"><span>Right</span><span>Left</span></div>}</div>
+              <span className="row mouse-tips"><Mouse size={15}/>Drag to orbit <i/> Scroll to zoom</span>
+            </div>
+          </div>
+          <Timeline transport={transport.current} title={draft.title} download={downloadVMD} savable={!!draft.plan} focus={focus}/>
+        </div>
+        <div id="motion-input" className={lab ? "dev-tools" : undefined} hidden={!controlsOpen}
+          onInputCapture={() => {
+            // Multi-case capture scripts paste the next JSON while the QA camera is full screen.
+            // Restore the real Apply button before their next coordinate-based click.
+            if (import.meta.env.DEV && focus) setFocus(false);
+          }}>
+          {lab && DevLab && <>
+            <div className="lab-switch" role="group" aria-label="Dev tools">
+              <Button aria-pressed={inspect} onClick={() => setInspect(true)}>Inspect</Button>
+              <Button aria-pressed={!inspect} onClick={() => setInspect(false)}>Composer</Button>
+            </div>
+            <div hidden={!inspect} className="lab-content">
+              <Suspense fallback={<CircularProgress size={18}/>}>
+                <DevLab inspector={inspector} clock={transport.current} title={draft.title} current={draft.plan}
+                  model={showMannequin && !modelFailed ? "mannequin" : "cyrene"} error={playbackError}
+                  load={(plan,title,time) => setPending({plan,title,seekSeconds:time})}/>
+              </Suspense>
+            </div>
+          </>}
+          <div hidden={lab && inspect} className="composer-content">
+          <MotionComposer key={fixtureRevision} collapse={() => setControlsOpen(false)}
+            onMotionGenerated={(motion,title) => {
+              if (!motion.duration || !Number.isFinite(motion.duration) || motion.duration <= 0 || motion.keyframes.length < 2 ||
+                motion.keyframes.some(frame => !Number.isFinite(frame?.time))) throw Error("Use a positive duration and at least two timed keyframes.");
+              firstPreview.current = false;
               setPending(null);
-              setDraft(current=>({...current,plan:null}));
+              setDraft(current => ({title, revision:current.revision+1, plan:null, raw:motion}));
               setMotionData(motion);
               setPlaybackError(null);
             }}
@@ -628,21 +759,12 @@ export default function MMDPage({ draft, setDraft }: Props) {
               setPending({plan,title,schedule:description});
             }}
             playbackError={playbackError}
+            clearError={() => setPlaybackError(null)}
             current={draft.plan}
           />
+          </div>
         </div>
-      </div>
-
-      {/* Buttons Overlay */}
-      <div className="mmd-export">
-        <button
-          onClick={downloadVMD}
-          disabled={!motionData}
-        >
-          Download VMD
-        </button>
-      </div>
-
-    </>
+      </main>
+    </div>
   );
 }

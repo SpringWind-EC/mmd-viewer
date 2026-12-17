@@ -1,11 +1,15 @@
 import { useEffect, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { Alert, Avatar, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, InputAdornment, LinearProgress, Paper, TextField, Tooltip } from "@mui/material";
+import { ArrowUpRight, Bookmark, Clapperboard, FolderOpen, Pencil, Search, Trash2 } from "lucide-react";
 import SiteHeader from "../components/SiteHeader";
 import { accountApi, planApi, type Account, type SavedPlan } from "../services/api";
 import type { MotionDraft } from "../types/motion-draft";
 import "./profilePage.css";
 
 export default function ProfilePage({ draft, setDraft }: { draft: MotionDraft; setDraft: Dispatch<SetStateAction<MotionDraft>> }) {
+  const [query, setQuery] = useState("");
+  const [deleting, setDeleting] = useState<SavedPlan | null>(null);
   const navigate = useNavigate();
   const [user, setUser] = useState<Account | null>(null);
   const [loading, setLoading] = useState(true);
@@ -70,7 +74,7 @@ export default function ProfilePage({ draft, setDraft }: { draft: MotionDraft; s
   }
 
   async function deletePlan(item: SavedPlan) {
-    if (!window.confirm(`Delete “${item.title}”? This cannot be undone.`)) return;
+    setDeleting(null);
     setBusy(true); setError(null); setNotice(null);
     try {
       await planApi.delete(item.id);
@@ -85,26 +89,75 @@ export default function ProfilePage({ draft, setDraft }: { draft: MotionDraft; s
     navigate("/MMD");
   }
 
-  return <main className="profile-page">
+  const matches = plans.filter(item => item.title.toLowerCase().includes(query.trim().toLowerCase()));
+  return <>
     <SiteHeader user={user} />
-    <div className="profile-shell">
-      <div className="profile-intro"><span className="profile-eyebrow">YOUR CREATIVE SPACE</span><h1>Welcome back, <em>{user?.nickname || "creator"}.</em></h1><p>Keep your motions organized and your ideas moving.</p></div>
-      {error && <div className="profile-message profile-error" role="alert">{error}</div>}
-      {notice && <div className="profile-message profile-notice" role="status">{notice}</div>}
-      {loading ? <p className="profile-loading">Loading your studio...</p> : user && <div className="profile-grid">
-        <section className="profile-card profile-account">
-          <div className="profile-card-heading"><span className="profile-icon">✦</span><div><span className="profile-kicker">ACCOUNT</span><h2>Your profile</h2></div></div>
-          <div className="profile-avatar" aria-hidden="true">{(user.nickname || user.email).slice(0, 1).toUpperCase()}</div>
-          <p className="profile-account-name">{user.nickname || user.email.split("@")[0]}</p><p className="profile-account-email">{user.email}</p>
-          <form className="profile-nickname-form" onSubmit={saveNickname}><label htmlFor="nickname">Nickname</label><div><input id="nickname" value={nickname} onChange={(event) => setNickname(event.target.value)} maxLength={40} required /><button disabled={busy || !nickname.trim() || nickname.trim() === user.nickname}>Save</button></div></form>
-          <p className="profile-member">Member since {new Date(user.createdAt).toLocaleDateString(undefined, { month: "long", year: "numeric" })}</p>
-        </section>
-        <section className="profile-card profile-library">
-          <div className="profile-library-top"><div className="profile-card-heading"><span className="profile-icon">▤</span><div><span className="profile-kicker">YOUR LIBRARY</span><h2>Motion plans <span className="profile-count">{plans.length}</span></h2></div></div><Link className="profile-studio-link" to="/MMD">Open studio <span aria-hidden="true">↗</span></Link></div>
-          {draft.plan && <div className="profile-draft"><div><span className="profile-draft-dot" /> CURRENT DRAFT</div><p>Save the motion you’re working on.</p><div className="profile-draft-actions"><input aria-label="Current draft name" value={draftTitle} maxLength={120} onChange={(event) => setDraftTitle(event.target.value)} /><button type="button" onClick={saveDraft} disabled={busy || !draftTitle.trim()}>Save plan</button></div></div>}
-          {plans.length === 0 ? <div className="profile-empty"><div className="profile-empty-art" aria-hidden="true">◌</div><h3>No saved motions yet</h3><p>Start in the studio, then save your favorite creations here.</p><Link to="/MMD">Create a motion <span aria-hidden="true">→</span></Link></div> : <div className="profile-plan-list">{plans.map((item, index) => <article className="profile-plan" key={item.id}><div className="profile-plan-number">{String(index + 1).padStart(2, "0")}</div><div className="profile-plan-info">{editingId === item.id ? <form onSubmit={(event) => { event.preventDefault(); void renamePlan(item); }} className="profile-rename"><input autoFocus aria-label="Plan name" maxLength={120} value={editingTitle} onChange={(event) => setEditingTitle(event.target.value)} /><button disabled={busy || !editingTitle.trim()}>Save</button><button type="button" onClick={() => setEditingId(null)}>Cancel</button></form> : <><h3>{item.title}</h3><p>Updated {new Date(item.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</p></>}</div><div className="profile-plan-actions"><button type="button" onClick={() => openPlan(item)}>Open</button><button type="button" onClick={() => { setEditingId(item.id); setEditingTitle(item.title); }} disabled={busy} aria-label={`Rename ${item.title}`}>Rename</button><button type="button" className="profile-delete" onClick={() => void deletePlan(item)} disabled={busy} aria-label={`Delete ${item.title}`}>Delete</button></div></article>)}</div>}
-        </section>
+    <main className="page-shell">
+      <div className="page-heading">
+        <div className="eyebrow">Your workspace</div>
+        <h1>My profile</h1>
+      </div>
+      {error && <Alert severity="error" onClose={() => setError(null)}>{error}</Alert>}
+      {notice && <Alert severity="success" role="status" onClose={() => setNotice(null)}>{notice}</Alert>}
+      {loading ? <LinearProgress/> : user && <div className="profile-grid">
+        <Paper component="aside" variant="outlined" className="profile-account">
+          <Avatar sx={{ width: 70, height: 70, bgcolor: "primary.main", color: "primary.contrastText", fontSize: 30, margin: "auto" }}>{(user.nickname || user.email).slice(0,1).toUpperCase()}</Avatar>
+          <h2>{user.nickname || user.email.split("@")[0]}</h2>
+          <p>{user.email}</p>
+          <form onSubmit={saveNickname}>
+            <TextField id="nickname" label="Nickname" value={nickname} onChange={e => setNickname(e.target.value)} slotProps={{htmlInput:{maxLength:40}}} required/>
+            <Button variant="outlined" type="submit" fullWidth disabled={busy || !nickname.trim() || nickname.trim() === user.nickname}>Save changes</Button>
+          </form>
+          <p>Member since {new Date(user.createdAt).toLocaleDateString(undefined, { month: "long", year: "numeric" })}</p>
+        </Paper>
+        <div className="plan-column">
+          {draft.plan && <Paper component="section" variant="outlined" className="profile-draft">
+            <div className="row between">
+              <h2 className="row"><Clapperboard size={18}/>Current draft</h2>
+              <Link className="row" to="/MMD">Open studio <ArrowUpRight size={15}/></Link>
+            </div>
+            <form className="row" onSubmit={e => {e.preventDefault();void saveDraft();}}>
+              <TextField slotProps={{ htmlInput: { "aria-label":"Current draft name", maxLength:120 } }} value={draftTitle} onChange={e => setDraftTitle(e.target.value)}/>
+              <Button type="submit" startIcon={<Bookmark size={16}/>} variant="contained" disabled={busy || !draftTitle.trim()}>Save plan</Button>
+            </form>
+          </Paper>}
+          <Paper variant="outlined" component="section" className="saved-plans">
+            <div className="row between saved-heading">
+              <h2 className="row">Saved motions <span>{plans.length}</span></h2>
+              {!!plans.length && <TextField placeholder="Search saved motions" type="search" value={query} onChange={e => setQuery(e.target.value)}
+                slotProps={{htmlInput:{"aria-label":"Search saved motions"},input:{startAdornment:<InputAdornment position="start"><Search size={16}/></InputAdornment>}}}/>}
+            </div>
+            {plans.length === 0 ? <div className="empty">
+              <FolderOpen size={36}/>
+              <h3>No saved motions yet</h3>
+              <p>Save a draft here to replay it whenever you sign in.</p>
+              <Link to="/library">Browse starters</Link>
+            </div> : !matches.length ? <div className="empty">No matches. <Button onClick={() => setQuery("")}>Clear search</Button></div> :
+            matches.map(item => <article key={item.id} className="saved-plan row between">
+              {editingId === item.id ? <form className="row" onSubmit={e => {e.preventDefault();void renamePlan(item);}}>
+                <TextField autoFocus slotProps={{htmlInput:{"aria-label":"Plan name",maxLength:120}}} value={editingTitle} onChange={e => setEditingTitle(e.target.value)}/>
+                <Button type="submit" disabled={busy || !editingTitle.trim()}>Save</Button>
+                <Button color="inherit" onClick={() => setEditingId(null)}>Cancel</Button>
+              </form> : <>
+                <div><h3>{item.title}</h3><p>Updated {new Date(item.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</p></div>
+                <div className="row">
+                  <Button variant="outlined" onClick={() => openPlan(item)}>Open</Button>
+                  <Tooltip title="Rename"><IconButton onClick={() => {setEditingId(item.id);setEditingTitle(item.title);}} disabled={busy} aria-label={"Rename " + item.title}><Pencil size={16}/></IconButton></Tooltip>
+                  <Tooltip title="Delete"><IconButton onClick={() => setDeleting(item)} disabled={busy} aria-label={"Delete " + item.title}><Trash2 size={16}/></IconButton></Tooltip>
+                </div>
+              </>}
+            </article>)}
+          </Paper>
+        </div>
       </div>}
-    </div>
-  </main>;
+      <Dialog open={!!deleting} onClose={() => setDeleting(null)} aria-labelledby="delete-title">
+        <DialogTitle id="delete-title">Delete saved motion?</DialogTitle>
+        <DialogContent sx={{overflowWrap:"anywhere"}}>“{deleting?.title}” will be permanently removed from your library.</DialogContent>
+        <DialogActions>
+          <Button autoFocus onClick={() => setDeleting(null)}>Cancel</Button>
+          <Button color="error" onClick={() => deleting && void deletePlan(deleting)}>Delete</Button>
+        </DialogActions>
+      </Dialog>
+    </main>
+  </>;
 }
