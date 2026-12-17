@@ -13,6 +13,7 @@ type SideIntensityMap = {
 };
 
 export const Bones = {
+  allParent: "全ての親",
   center: "センター",
   groove: "グルーブ",
   waist: "腰",

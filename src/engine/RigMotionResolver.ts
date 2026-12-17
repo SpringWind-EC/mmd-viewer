@@ -24,7 +24,7 @@ function distanceToSegment(point: THREE.Vector3, start: THREE.Vector3, end: THRE
   return point.distanceTo(start.addScaledVector(span, progress));
 }
 
-export function resolveReach(mesh: THREE.SkinnedMesh, operator: Reach): MotionPrimitive {
+export function resolveReach(mesh: THREE.SkinnedMesh, operator: Reach, natural = false): MotionPrimitive {
   const bones = mesh.skeleton.bones;
   const savedPose = bones.map((bone) => ({
     position: bone.position.clone(),
@@ -95,7 +95,9 @@ export function resolveReach(mesh: THREE.SkinnedMesh, operator: Reach): MotionPr
     // the usual front/outward pole lifts the elbow to shoulder height. Keep
     // that elbow near its rest direction for lateral reaches instead.
     const modelRotation = mesh.getWorldQuaternion(new THREE.Quaternion());
-    const pole = lateralTarget && operator.anchor !== "head" && operator.offset.forward < 0.12
+    const pole = natural && lateralTarget && operator.anchor === "head"
+      ? new THREE.Vector3(-side*.15,-1,.18).applyQuaternion(modelRotation)
+      : lateralTarget && operator.anchor !== "head" && operator.offset.forward < 0.12
       ? elbowPosition.clone().sub(armPosition).add(
           new THREE.Vector3(0, -0.2 * armLength, 0).applyQuaternion(modelRotation)
         )
@@ -151,10 +153,18 @@ export function resolveReach(mesh: THREE.SkinnedMesh, operator: Reach): MotionPr
     const hipPosition = hips.getWorldPosition(new THREE.Vector3());
     const solvedArmRotation = arm.quaternion.clone();
     const solvedElbowRotation = elbow.quaternion.clone();
+    // Guide the elbow outwards at mid-reach, then converge on the same target.
+    // Exercise the intermediate pose in the same clearance checks as the ends.
+    const arc = natural ? (operator.arc ?? .45) : 0;
+    const midArm = armRest.clone().slerp(solvedArmRotation,.5)
+      .premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1),-side*arc*.24));
+    const midElbow = elbowRest.clone().slerp(solvedElbowRotation,.5-.12*arc);
     for (let step = 0; step <= 10; step++) {
       const progress = step / 10;
-      arm.quaternion.copy(armRest).slerp(solvedArmRotation, progress);
-      elbow.quaternion.copy(elbowRest).slerp(solvedElbowRotation, progress);
+      const alongArc = (a: THREE.Quaternion, mid: THREE.Quaternion, b: THREE.Quaternion) =>
+        progress <= .5 ? a.clone().slerp(mid,progress*2) : mid.clone().slerp(b,progress*2-1);
+      arm.quaternion.copy(alongArc(armRest,midArm,solvedArmRotation));
+      elbow.quaternion.copy(alongArc(elbowRest,midElbow,solvedElbowRotation));
       mesh.updateMatrixWorld(true);
       const shoulderPoint = arm.getWorldPosition(new THREE.Vector3());
       const elbowPoint = elbow.getWorldPosition(new THREE.Vector3());
@@ -174,6 +184,10 @@ export function resolveReach(mesh: THREE.SkinnedMesh, operator: Reach): MotionPr
     arm.quaternion.copy(solvedArmRotation);
     elbow.quaternion.copy(solvedElbowRotation);
 
+    const guide: BoneMap = {
+      [arm.name]: armRest.clone().invert().multiply(midArm).toArray(),
+      [elbow.name]: elbowRest.clone().invert().multiply(midElbow).toArray(),
+    };
     const armDelta = armRest.invert().multiply(arm.quaternion);
     const elbowDelta = elbowRest.invert().multiply(elbow.quaternion);
     const pose: BoneMap = {
@@ -186,7 +200,7 @@ export function resolveReach(mesh: THREE.SkinnedMesh, operator: Reach): MotionPr
       holdFinalPose: true,
       frames: [
         { progress: 0, bones: {} },
-        { progress: 0.7, bones: pose },
+        ...(arc ? [{progress:.5,bones:guide}] : []),
         { progress: 1, bones: pose },
       ],
     };

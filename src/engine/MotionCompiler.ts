@@ -3,7 +3,9 @@ import { Quaternion, type SkinnedMesh } from "three";
 import { compileMotionOperator, type MotionOperatorContext } from "./MotionOperatorCompiler";
 import type { MotionOperator, MotionProgram, MotionSequence } from "./MotionProgram";
 import { Bones } from "./RigCalibration";
+import type { ChannelKeys, MotionFrame } from "./MotionTracks";
 import { resolveReach } from "./RigMotionResolver";
+import { planMechanics, joinMechanics } from "./BodyMechanics";
 import {
   mergeBones,
   mergePositions,
@@ -15,17 +17,7 @@ import {
   type RotationModeMap,
 } from "./primitives";
 
-// Output shape produced by this compiler.
-//
-// MotionPlayer consumes these keyframes directly: each keyframe says "at this
-// time, apply these bone rotations, optional bone positions, and optional
-// per-bone rotation modes."
-type Keyframe = {
-  time: number;
-  bones: Record<string, number[]>;
-  positions?: Record<string, number[]>;
-  rotationModes?: RotationModeMap;
-};
+type Keyframe = MotionFrame & { bones: BoneMap };
 
 // Internal timeline shape used while compiling.
 //
@@ -52,7 +44,7 @@ function clamp(value: number, min: number, max: number) {
 }
 
 function uniqueSortedTimes(times: number[]) {
-  return [...new Set(times.map((time) => Number(time.toFixed(4))))].sort(
+  return [...new Set(times.map((time) => Number(time.toFixed(10))))].sort(
     (a, b) => a - b
   );
 }
@@ -87,9 +79,7 @@ function buildOperatorClip(
   context: MotionOperatorContext,
   mesh?: SkinnedMesh
 ): ActionClip {
-  const startTime = clamp(operator.startTime ?? 0, 0, duration);
-  const requestedEnd = operator.endTime ?? duration;
-  const endTime = clamp(Math.max(requestedEnd, startTime + 0.1), 0, duration);
+  const { startTime, endTime } = operatorTime(operator, duration);
   if (operator.type === "reach" && !mesh) {
     throw new Error("Reach plans require a loaded model.");
   }
@@ -98,8 +88,15 @@ function buildOperatorClip(
     (operator.region === "front_of_face" || operator.region === "front_of_chest" || operator.region === "chest_center") &&
     !context.guardFrontChestRoleForOperator?.(operator);
   const side = operator.type === "move_effector" && operator.effector === "left_hand" ? -1 : 1;
+  const byHead = context.natural && mesh && operator.type === "move_effector" &&
+    (operator.effector === "right_hand" || operator.effector === "left_hand") &&
+    operator.region === (side === 1 ? "right_side_of_head" : "left_side_of_head");
   const compiled = operator.type === "reach"
-    ? { primitive: resolveReach(mesh!, operator), priority: 20 }
+    ? { primitive: resolveReach(mesh!, operator,context.natural), priority: 20 }
+    : byHead && operator.type==="move_effector" ? { primitive:resolveReach(mesh!,{
+        type:"reach",effector:side===1?"right_hand":"left_hand",anchor:"head",
+        offset:{right:side*.57,up:-.13,forward:.29}
+      },true),priority:20 }
     : handRegion && mesh && operator.type === "move_effector"
       ? {
           primitive: resolveReach(mesh, {
@@ -171,6 +168,16 @@ function collectKeyTimes(clips: ActionClip[], duration: number) {
   );
 }
 
+// Track authored times before composition. When two clips compete, only
+// the winning clip can introduce a knot on that particular channel.
+function channelEvents(clips: ActionClip[], duration: number) {
+  return clips.map(clip => ({
+    times: new Set(collectKeyTimes([clip], duration)),
+    bones: clip.primitive.frames.flatMap(frame => Object.keys(frame.bones)),
+    positions: clip.primitive.frames.flatMap(frame => Object.keys(frame.positions ?? {})),
+  }));
+}
+
 // Sample one clip at one absolute time.
 //
 // Returns empty maps when the clip is not active. If the clip ended and the
@@ -194,7 +201,6 @@ function sampleClipAtTime(
 
     if (holdAfterEnd) {
       return sampleClipPrimitive(
-        clip,
         clip.primitive,
         clip.primitive.holdProgress ?? 1
       );
@@ -202,13 +208,13 @@ function sampleClipAtTime(
 
     return time > clip.endTime
       ? { bones: {}, positions: {}, rotationModes: {} }
-      : sampleClipPrimitive(clip, clip.primitive, 1);
+      : sampleClipPrimitive(clip.primitive, 1);
   }
 
   const span = clip.endTime - clip.startTime;
   const progress = span <= 0 ? 1 : (time - clip.startTime) / span;
 
-  return sampleClipPrimitive(clip, clip.primitive, progress);
+  return sampleClipPrimitive(clip.primitive, progress);
 }
 
 // Sample a primitive and attach rotation-mode metadata for all bones it affects.
@@ -216,17 +222,14 @@ function sampleClipAtTime(
 // The primitive sampler only gives pose data; this wrapper preserves whether the
 // pose should be interpreted as absolute or as a delta from the model rest pose.
 function sampleClipPrimitive(
-  clip: ActionClip,
   primitive: MotionPrimitive,
   progress: number
 ): { bones: BoneMap; positions: PositionMap; rotationModes: RotationModeMap } {
   const sampled = samplePrimitive(primitive, progress);
   const rotationModes: RotationModeMap = {};
 
-  if (clip.primitive.rotationMode) {
-    Object.keys(sampled.bones).forEach((boneName) => {
-      rotationModes[boneName] = clip.primitive.rotationMode!;
-    });
+  for (const name of Object.keys(sampled.bones)) {
+    rotationModes[name] = primitive.rotationMode ?? "delta";
   }
 
   return {
@@ -266,7 +269,7 @@ function operatorTime(
   const endTime = clamp(requestedEnd + 1e-9 >= startTime + minSpan
     ? requestedEnd : startTime + minSpan, 0, duration);
 
-  return { startTime, endTime };
+  return { startTime: Number(startTime.toFixed(10)), endTime: Number(endTime.toFixed(10)) };
 }
 
 function assertCompatibleOperators(program: MotionProgram, duration: number) {
@@ -299,7 +302,7 @@ function assertCompatibleOperators(program: MotionProgram, duration: number) {
       const forward = Math.abs(operator.offset.forward);
       const requiredLift = forward > 3 ? 1.2 : forward > 2 ? 0.7 : 0;
       const unsafeInitialPlacement = !program.continuePrevious && (
-        Math.abs(operator.offset.right) > 1.5 || operator.offset.up < requiredLift
+        Math.abs(operator.offset.right) > 1.5 || operator.offset.up > 1.5 || operator.offset.up < requiredLift
       );
       if (operator.extendedReach && !program.continuePrevious) {
         throw new Error("Extended foot reach requires a continuing segment with an already lifted foot.");
@@ -576,7 +579,6 @@ function composeSamples(
   }>
 ) {
   return sampled
-    .sort((a, b) => a.priority - b.priority)
     .reduce(
       (pose, sample) => ({
         bones: mergeBones(pose.bones, sample.bones),
@@ -597,37 +599,66 @@ function composeSamples(
 // For simple target poses, begin a later command at the pose the earlier
 // operators already reached. This keeps sequences such as look-left then
 // look-up, or reach then bend-elbow, continuous at their boundary.
-function seedOperatorTransitions(clips: ActionClip[], holdAfterEnd: boolean) {
-  const ordered = [...clips].sort((a, b) => a.startTime - b.startTime);
+function seedOperatorTransitions(clips: ActionClip[], holdAfterEnd: boolean, inherited?: Keyframe, phrased = false) {
   const seeded: ActionClip[] = [];
-  for (const clip of ordered) {
+  for (const clip of clips) {
     const frames = clip.primitive.frames;
-    if (clip.startTime <= 0 || frames.length !== 3 || frames[0].progress !== 0 ||
-        Object.keys(frames[0].bones).length > 0 || frames[0].positions ||
-        JSON.stringify(frames[1].bones) !== JSON.stringify(frames[2].bones) ||
-        JSON.stringify(frames[1].positions) !== JSON.stringify(frames[2].positions)) {
+    if (clip.startTime <= 0 || (!inherited && !phrased && frames.length !== 2) || frames[0].progress !== 0) {
       seeded.push(clip);
       continue;
     }
     const prior = composeSamples(seeded.map((previous) => ({
       ...sampleClipAtTime(previous, clip.startTime, holdAfterEnd),
       priority: previous.priority,
-    })));
-    const final = frames[2];
+    })).sort((a, b) => a.priority - b.priority));
+    // An omitted start in a later absolute target means the held pose,
+    // including during an earlier wave on another channel.
+    if (inherited) prior.bones = { ...inherited.bones, ...prior.bones };
+    const final = frames.at(-1)!;
     const bones = Object.fromEntries(Object.keys(final.bones)
-      .filter((name) => prior.bones[name])
+      .filter((name) => prior.bones[name] && !frames[0].bones[name])
       .map((name) => [name, prior.bones[name]])) as BoneMap;
     const positions = Object.fromEntries(Object.keys(final.positions ?? {})
-      .filter((name) => prior.positions[name])
+      .filter((name) => prior.positions[name] && !frames[0].positions?.[name])
       .map((name) => [name, prior.positions[name]])) as PositionMap;
     seeded.push(Object.keys(bones).length || Object.keys(positions).length
       ? { ...clip, primitive: {
           ...clip.primitive,
-          frames: [{ ...frames[0], bones, positions: Object.keys(positions).length ? positions : undefined }, ...frames.slice(1)],
+          frames: [
+            { ...frames[0], bones: { ...frames[0].bones, ...bones },
+              positions: { ...frames[0].positions, ...positions } },
+            ...frames.slice(1),
+          ],
         } }
       : clip);
   }
   return seeded;
+}
+
+// Resolve implicit starts before converting numeric yaw to quaternions.
+// Reconstructing it from an endpoint quaternion would discard whole turns.
+function operatorClips(plan: MotionProgram, duration: number, mesh?: SkinnedMesh, natural = false) {
+  const context = operatorContext(plan, duration);
+  context.natural = natural;
+  const ordered = [...plan.operators].sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+  let previousTurn: { endTime: number; yaw: number } | undefined;
+  return ordered.map(operator => {
+    if (operator.type !== "turn_body") {
+      const clip = buildOperatorClip(operator, duration, context, mesh);
+      // The phrased arc is added in the incoming pose's frame. A midpoint
+      // measured from bind would pull a second reach back towards rest.
+      if (operator.type === "reach" && plan.mechanics && plan.mechanics.phrasing) {
+        const frames = clip.primitive.frames;
+        clip.primitive.frames = [frames[0], frames.at(-1)!];
+      }
+      return clip;
+    }
+    const { startTime, endTime } = operatorTime(operator, duration);
+    const inherited = previousTurn && (previousTurn.endTime === startTime ||
+      (plan.holdFinalPose !== false && previousTurn.endTime < startTime)) ? previousTurn.yaw : 0;
+    previousTurn = { endTime, yaw: operator.yaw };
+    return buildOperatorClip({ ...operator, from: operator.from ?? inherited }, duration, context, mesh);
+  });
 }
 
 // Main compiler entry point.
@@ -638,41 +669,54 @@ function seedOperatorTransitions(clips: ActionClip[], holdAfterEnd: boolean) {
 //
 // Output:
 // - MotionData-like object that MotionPlayer can play and VMDExporter can save.
-export function compileMotionPlan(plan: MotionPlan | MotionProgram, mesh?: SkinnedMesh) {
-  const duration = clamp(
+export function compileMotionPlan(plan: MotionPlan | MotionProgram, mesh?: SkinnedMesh, inherited?: Keyframe) {
+  const duration = Number(clamp(
     plan.duration && plan.duration > 0 ? plan.duration : DEFAULT_DURATION,
-    isMotionProgram(plan) && plan.continuePrevious ? 0.25 : 0.5,
+    isMotionProgram(plan) ? 0.25 : 0.5,
     MAX_DURATION
-  );
+  ).toFixed(10));
   if (isMotionProgram(plan)) assertCompatibleOperators(plan, duration);
-  const context = operatorContext(plan, duration);
   const holdAfterEnd = plan.holdFinalPose !== false;
+  const mechanics = isMotionProgram(plan) ? planMechanics(plan,mesh,op=>operatorTime(op,duration)) : undefined;
 
   // Operators address independent body parts. A later hand gesture must not
   // cancel an earlier held pelvis, foot, or torso pose. New operators affecting
   // the same bone still take precedence through composition order.
   const clips = isMotionProgram(plan)
-    ? seedOperatorTransitions(
-        plan.operators.map((operator) => buildOperatorClip(operator, duration, context, mesh)),
-        holdAfterEnd
-      )
+    // A release at the end of a program must not reset the incoming pose
+    // of a later transition within it (for example lowering a waving arm).
+    ? seedOperatorTransitions(operatorClips(plan, duration, mesh,!!mechanics), holdAfterEnd || !!mechanics, inherited, !!mechanics?.options.phrasing)
     : linkClipTimeline((plan.actions && plan.actions.length > 0
         ? plan.actions
         : [{ type: "neutral" as const }]
       ).map((action) => buildClip(action, duration)));
-  const keyTimes = collectKeyTimes(clips, duration);
+  const events = channelEvents(clips, duration);
+  const keyTimes = uniqueSortedTimes([0, duration, ...events.flatMap(event => [...event.times])]);
   const shouldLoop =
     plan.loop === true || clips.some((clip) => clip.primitive.loop === true);
 
   const keyframes: Keyframe[] = keyTimes.map((time) => {
-    const sampled = clips.map((clip) => ({
+    const sampled = clips.map((clip, i) => ({
       ...sampleClipAtTime(clip, time, holdAfterEnd),
       priority: clip.priority,
-    }));
+      event: events[i].times.has(time) ? events[i] : undefined,
+    })).sort((a, b) => a.priority - b.priority);
     const composed = composeSamples(sampled);
+    function activeKeys(channel: keyof ChannelKeys) {
+      // Sparse primitives omit a planted controller until lift-off. The
+      // preceding beat still keys rest unless another clip owns the channel.
+      const candidates = new Set(sampled.flatMap(sample => sample.event?.[channel] ?? []));
+      return [...candidates].filter(name => {
+        const owner = sampled.findLast(sample => name in sample[channel]);
+        return !owner || !!owner.event;
+      });
+    }
 
     return {
       time,
+      // Complete endpoints freeze omitted joints across a continuation.
+      channels: time === 0 || time === duration ? undefined :
+        { bones: activeKeys("bones"), positions: activeKeys("positions") },
       bones: composed.bones,
       positions:
         Object.keys(composed.positions).length > 0
@@ -687,6 +731,8 @@ export function compileMotionPlan(plan: MotionPlan | MotionProgram, mesh?: Skinn
 
   return {
     duration,
+    interpolation: "tracks" as const,
+    mechanics,
     loop: shouldLoop,
     holdFinalPose: holdAfterEnd,
     rotationMode: "delta" as const,
@@ -697,8 +743,8 @@ export function compileMotionPlan(plan: MotionPlan | MotionProgram, mesh?: Skinn
 
 // Alias kept for callers that already know they are compiling an operator-based
 // MotionProgram. It shares the same implementation as compileMotionPlan.
-export function compileMotionProgram(program: MotionProgram) {
-  return compileMotionPlan(program);
+export function compileMotionProgram(program: MotionProgram, mesh?: SkinnedMesh) {
+  return compileMotionPlan(program,mesh);
 }
 
 // A follow-up program describes changes from the last pose, rather than a
@@ -717,26 +763,37 @@ export function appendMotionProgram(
     throw new Error("A continuing segment must hold its final pose and cannot loop.");
   }
   const relativeControls = new Set([
-    "place_body", "place_foot", "pose_pelvis", "pose_spine", "pose_ankle", "pose_toe",
+    "turn_body", "place_body", "place_foot", "pose_pelvis", "pose_spine", "pose_ankle", "pose_toe",
     "pose_torso", "pose_waist", "pose_head", "pose_neck", "bend_elbow", "pose_arm", "pose_forearm", "pose_wrist", "pose_palm", "finger",
   ]);
+  if (program.poseSpace === "absolute") {
+    relativeControls.add("hold");
+    relativeControls.add("reach");
+    relativeControls.add("oscillate");
+  }
   if (program.operators.some((operator) => !relativeControls.has(operator.type))) {
     throw new Error("Continuing segments require numeric pose and placement operators; semantic targets need a new full plan.");
   }
-  const segment = compileMotionPlan(program, mesh);
   const base = previous.keyframes.at(-1);
+  const segment = compileMotionPlan(program, mesh, program.poseSpace ? base : undefined);
   const initial = segment.keyframes[0];
   if (!base || !initial) throw new Error("The previous motion has no final pose.");
   const hasAbsoluteBones = [base, ...segment.keyframes].some((frame) =>
     Object.values(frame.rotationModes ?? {}).includes("absolute"));
   if (hasAbsoluteBones) throw new Error("Continuing segments require relative bone rotations.");
 
+  // Keep the common endpoint exactly once. Building tracks over the joined
+  // keys lets both sides use the same tangent, including after a JSON reload.
   const shifted = segment.keyframes.slice(1).map((frame) => {
     const bones: BoneMap = {};
     for (const name of new Set([...Object.keys(base.bones), ...Object.keys(frame.bones)])) {
       const old = base.bones[name] ?? [0, 0, 0, 1];
       const start = initial.bones[name] ?? [0, 0, 0, 1];
       const current = frame.bones[name] ?? [0, 0, 0, 1];
+      if (program.poseSpace === "absolute" && name !== Bones.allParent && frame.bones[name]) {
+        bones[name] = frame.bones[name];
+        continue;
+      }
       const change = new Quaternion(...start).invert().multiply(new Quaternion(...current));
       const result = new Quaternion(...old).multiply(change).normalize();
       bones[name] = [result.x, result.y, result.z, result.w];
@@ -746,6 +803,10 @@ export function appendMotionProgram(
       const old = base.positions?.[name] ?? [0, 0, 0];
       const start = initial.positions?.[name] ?? [0, 0, 0];
       const current = frame.positions?.[name] ?? [0, 0, 0];
+      if (program.poseSpace === "absolute" && frame.positions?.[name]) {
+        positions[name] = [current[0],current[1],current[2]];
+        continue;
+      }
       positions[name] = [
         old[0] + current[0] - start[0],
         old[1] + current[1] - start[1],
@@ -753,7 +814,8 @@ export function appendMotionProgram(
       ];
     }
     return {
-      time: Number((previous.duration + frame.time).toFixed(4)),
+      time: Number((previous.duration + frame.time).toFixed(10)),
+      channels: frame.channels,
       bones,
       positions: Object.keys(positions).length ? positions : undefined,
       rotationModes: { ...base.rotationModes, ...frame.rotationModes },
@@ -777,7 +839,9 @@ export function appendMotionProgram(
   }
   return {
     ...previous,
-    duration: previous.duration + segment.duration,
+    mechanics: joinMechanics(previous.mechanics, segment.mechanics, previous.duration,
+      [...new Set(previous.keyframes.flatMap(f => [...Object.keys(f.bones), ...Object.keys(f.positions ?? {})]))], program.poseSpace === "absolute"),
+    duration: Number((previous.duration + segment.duration).toFixed(10)),
     loop: false,
     holdFinalPose: true,
     keyframes: [...previous.keyframes, ...shifted],

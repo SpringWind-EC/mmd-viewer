@@ -1,4 +1,5 @@
 import type { MotionAction } from "./MotionPlan";
+import { validPath } from "./MotionPath";
 import * as THREE from "three";
 import type { MotionOperator, MotionSide } from "./MotionProgram";
 import { Bones, RigCalibration, type Intensity } from "./RigCalibration";
@@ -35,6 +36,7 @@ export type CompiledOperator = {
 };
 
 export type MotionOperatorContext = {
+  natural?: boolean;
   continuingSegment?: boolean;
   bodyHasKneeSeedForFoot?: (operator: MotionOperator & { type: "place_foot" }) => boolean;
   crouchIntensity?: Intensity;
@@ -96,23 +98,10 @@ function armSweepRotation(side: "right" | "left", forward: number, outward: numb
   return [rotation.x, rotation.y, rotation.z, rotation.w] as [number, number, number, number];
 }
 
-function transitionPose(to: BoneMap, from?: BoneMap, continuous = false): MotionPrimitive {
-  if (!from) return continuous
-    ? { holdFinalPose: true, frames: [
-      { progress: 0, bones: {} },
-      { progress: 1, bones: to },
-      { progress: 1, bones: to },
-    ] }
-    : posePrimitive(to);
+function transitionPose(to: BoneMap, from: BoneMap = {}): MotionPrimitive {
   return {
     holdFinalPose: true,
-    frames: continuous
-      ? [{ progress: 0, bones: from }, { progress: 1, bones: to }]
-      : [
-        { progress: 0, bones: from },
-        { progress: 0.65, bones: to },
-        { progress: 1, bones: to },
-      ],
+    frames: [{ progress: 0, bones: from }, { progress: 1, bones: to }],
   };
 }
 
@@ -507,10 +496,67 @@ export function compileMotionOperator(
   context: MotionOperatorContext = {}
 ): CompiledOperator {
   switch (operator.type) {
+    case "hold":
+      return { primitive: transitionPose({}), priority: 0 };
+    case "travel_path":
+    case "turn_path": {
+      if (!validPath(operator)) throw new Error("Invalid controller path or non-increasing phases.");
+      const name = Bones[operator.target];
+      const frames: MotionPrimitive["frames"] = operator.points.map(([progress, a, b, c]) => {
+        if (operator.type === "travel_path") {
+          // Toe IK is a child of the foot controller. Inherit its translation once.
+          return { progress, bones: {}, positions: { [name]: [-a, b, c] } };
+        }
+        const axis = new THREE.Vector3(a, -b, c);
+        const degrees = axis.length();
+        return { progress, bones: { [name]: axisAngle(axis.normalize(), degrees) } };
+      });
+      return { primitive: { holdFinalPose: true, frames }, priority: 30 };
+    }
+    case "turn_body": {
+      // Quaternion endpoints alone lose the direction and winding count.
+      const start = operator.from ?? 0;
+      const travel = operator.yaw - start;
+      if (!Number.isFinite(travel) || Math.abs(travel) > 1440) {
+        throw new Error("A turn must stay within the supported unwrapped yaw range.");
+      }
+      const steps = Math.max(1, Math.ceil(Math.abs(travel) / 120));
+      return {
+        primitive: {
+          holdFinalPose: true,
+          frames: Array.from({ length: steps + 1 }, (_, i) => ({
+            progress: i / steps,
+            bones: { [Bones.allParent]: bodyAngleQuat(0, start + travel * i / steps, 0) },
+          })),
+        },
+        priority: 2,
+      };
+    }
     case "place_body": {
-      if (operator.offset.up >= 0) {
+      if (operator.from && !operator.releaseCrouch) {
+        const position = (offset: typeof operator.offset): [number, number, number] =>
+          [-offset.right, offset.up, offset.forward];
         return {
-          primitive: posePrimitive({}, true, {
+          primitive: { holdFinalPose: true, frames: [
+            { progress: 0, bones: {}, positions: { [Bones.center]: position(operator.from) } },
+            { progress: 1, bones: {}, positions: { [Bones.center]: position(operator.offset) } },
+          ] },
+          priority: 5,
+        };
+      }
+      if (operator.offset.up >= 0) {
+        const crouch = crouchPrimitive("strong");
+        const release = operator.releaseCrouch
+          ? Math.min(1, operator.offset.up / 3.2) : 0;
+        const releasedBones = release > 0 ? Object.fromEntries(
+          Object.entries(crouch.frames.at(-1)?.bones ?? {}).map(([name, rotation]) => {
+            const inverse = new THREE.Quaternion(...rotation).invert().normalize();
+            return [name, nlerp([0, 0, 0, 1],
+              [inverse.x, inverse.y, inverse.z, inverse.w], release)];
+          })
+        ) : {};
+        return {
+          primitive: posePrimitive(releasedBones, true, {
             [Bones.center]: [-operator.offset.right, operator.offset.up, operator.offset.forward],
           }),
           priority: 5,
@@ -565,8 +611,7 @@ export function compileMotionOperator(
         primitive: from ? {
           holdFinalPose: true,
           frames: [
-            { progress: 0, bones, positions: { [foot]: from, [toe]: from } },
-            { progress: 0.65, bones, positions: { [foot]: offset, [toe]: offset } },
+            { progress: 0, bones: {}, positions: { [foot]: from, [toe]: from } },
             { progress: 1, bones, positions: { [foot]: offset, [toe]: offset } },
           ],
         } : posePrimitive(bones, true, { [foot]: offset, [toe]: offset }),
@@ -577,8 +622,7 @@ export function compileMotionOperator(
       return {
         primitive: transitionPose({
           [Bones.lowerBody]: bodyAngleQuat(operator.pitch, operator.yaw, operator.roll),
-        }, operator.from ? { [Bones.lowerBody]: bodyAngleQuat(operator.from.pitch, operator.from.yaw, operator.from.roll) } : undefined,
-        operator.continuous),
+        }, operator.from ? { [Bones.lowerBody]: bodyAngleQuat(operator.from.pitch, operator.from.yaw, operator.from.roll) } : undefined),
         priority: 8,
       };
     case "pose_spine":
@@ -591,7 +635,7 @@ export function compileMotionOperator(
           [operator.segment === "base" ? Bones.upperBody
             : operator.segment === "lower" ? Bones.upperBody1 : Bones.upperBody2]:
             bodyAngleQuat(operator.from.pitch, operator.from.yaw, operator.from.roll),
-        } : undefined, operator.continuous),
+        } : undefined),
         priority: 12,
       };
     case "pose_ankle":
@@ -638,7 +682,7 @@ export function compileMotionOperator(
         }, operator.from ? {
           ...(neckShare > 0 ? { [Bones.neck]: bodyAngleQuat(operator.from.pitch, operator.from.yaw, operator.from.roll, neckShare) } : {}),
           [Bones.head]: bodyAngleQuat(operator.from.pitch, operator.from.yaw, operator.from.roll, 1 - neckShare),
-        } : undefined, operator.continuous),
+        } : undefined),
         priority: 15,
       };
     }
@@ -646,8 +690,7 @@ export function compileMotionOperator(
       return {
         primitive: transitionPose({
           [Bones.neck]: bodyAngleQuat(operator.pitch, operator.yaw, operator.roll),
-        }, operator.from ? { [Bones.neck]: bodyAngleQuat(operator.from.pitch, operator.from.yaw, operator.from.roll) } : undefined,
-        operator.continuous),
+        }, operator.from ? { [Bones.neck]: bodyAngleQuat(operator.from.pitch, operator.from.yaw, operator.from.roll) } : undefined),
         priority: 15,
       };
     case "bend_elbow": {
@@ -670,8 +713,7 @@ export function compileMotionOperator(
     case "pose_arm": {
       return {
         primitive: transitionPose(armPose(operator.side, operator),
-          operator.from ? armPose(operator.side, operator.from) : undefined,
-          operator.continuous === true),
+          operator.from ? armPose(operator.side, operator.from) : undefined),
         priority: 20,
       };
     }
@@ -686,8 +728,7 @@ export function compileMotionOperator(
     case "pose_wrist": {
       return {
         primitive: transitionPose(wristPose(operator.side, operator),
-          operator.from ? wristPose(operator.side, operator.from) : undefined,
-          operator.continuous === true),
+          operator.from ? wristPose(operator.side, operator.from) : undefined),
         priority: 25,
       };
     }
@@ -818,6 +859,20 @@ export function compileMotionOperator(
         priority: 15,
       };
     case "oscillate":
+      if (context.natural && operator.axis === "horizontal" && operator.effector.endsWith("_hand")) {
+        const side = operator.effector==="right_hand" ? "right" : "left";
+        const cycles = Math.max(1,Math.min(5,Math.round(operator.cycles??2)));
+        const amount = Math.min(1,Math.max(0,operator.amplitude??.25));
+        // Neutral crossings and alternating extrema give complete cycles,
+        // including the final return, without resetting a raised elbow.
+        const frames = Array.from({length:cycles*2+2},(_,i)=>{
+          const end = i===0 || i===cycles*2+1;
+          const wave = end ? 0 : (i%2 ? 1 : -1)*amount;
+          return {progress:end ? (i===0?0:1) : (i-.5)/(cycles*2),
+            bones:wristPose(side,{tilt:(side==="right"?1:-1)*wave*34})};
+        });
+        return {primitive:{holdFinalPose:true,frames},priority:45};
+      }
       return {
         primitive: oscillationPrimitive(operator, context.handOscillationHasDrivenElbow?.(operator)),
         priority: 45,

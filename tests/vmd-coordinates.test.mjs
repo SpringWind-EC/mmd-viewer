@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { Parser } from "three/examples/jsm/libs/mmdparser.module.js";
-import { vmdPositionToViewer, vmdRotationToViewer } from "../qieqie-work/vmd-coordinates.mjs";
+import { vmdPositionToViewer, vmdRotationToViewer } from "./helpers/vmd-coordinates.mjs";
 
 const vmdPath = "test-results/qieqie-updated-sections/vmd/qieqie_section_02_of_80.vmd";
 const jsonPath = "test-results/qieqie-updated-sections/json/qieqie_section_02_of_80.json";

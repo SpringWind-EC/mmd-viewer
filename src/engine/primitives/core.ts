@@ -125,7 +125,6 @@ export function posePrimitive(
     holdFinalPose,
     frames: [
       { progress: 0, bones: {} },
-      { progress: 0.65, bones: pose, positions },
       { progress: 1, bones: pose, positions },
     ],
   };

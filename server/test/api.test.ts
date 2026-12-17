@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { buildApp } from "../src/app.js";
 import { openSqliteStore } from "../src/sqlite-store.js";
@@ -24,6 +25,15 @@ test("accounts own their plans and sessions expire on logout", async () => {
 
     const alice = await register("alice@example.com");
     const bob = await register("bob@example.com");
+    const nicknameUpdate = await app.inject({ method: "PATCH", url: "/api/auth/profile", headers: { cookie: alice }, payload: { nickname: "  Motion Maker  " } });
+    assert.equal(nicknameUpdate.statusCode, 200);
+    assert.equal(nicknameUpdate.json().user.nickname, "Motion Maker");
+    const nicknameMe = await app.inject({ method: "GET", url: "/api/auth/me", headers: { cookie: alice } });
+    assert.equal(nicknameMe.json().user.nickname, "Motion Maker");
+    const badNickname = await app.inject({ method: "PATCH", url: "/api/auth/profile", headers: { cookie: alice }, payload: { nickname: "  " } });
+    assert.equal(badNickname.statusCode, 400);
+    const anonymousNickname = await app.inject({ method: "PATCH", url: "/api/auth/profile", payload: { nickname: "Visitor" } });
+    assert.equal(anonymousNickname.statusCode, 401);
     const plan = { duration: 2, actions: [{ type: "neutral" }] };
     const created = await app.inject({ method: "POST", url: "/api/plans", headers: { cookie: alice }, payload: { title: "Wave", plan } });
     assert.equal(created.statusCode, 201);
@@ -115,6 +125,24 @@ test("operator plans survive reopening the database", () => {
   }
 });
 
+test("existing accounts gain a nickname column when the database opens", () => {
+  const directory = mkdtempSync(join(tmpdir(), "mmd-viewer-legacy-"));
+  const file = join(directory, "legacy.sqlite");
+  const legacy = new DatabaseSync(file);
+  legacy.exec("CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)");
+  legacy.prepare("INSERT INTO users VALUES (?, ?, ?, ?)").run("legacy-user", "legacy@example.com", "hash", new Date().toISOString());
+  legacy.close();
+  const store = openSqliteStore(file);
+  try {
+    assert.equal(store.findUserByEmail("legacy@example.com")?.nickname, "");
+    assert.equal(store.updateNickname("legacy-user", "Legacy Artist")?.nickname, "Legacy Artist");
+  } finally {
+    store.close();
+    unlinkSync(file);
+    rmdirSync(directory);
+  }
+});
+
 test("generated reach plans can be saved and invalid reach targets are rejected", async () => {
   const store = openSqliteStore(":memory:");
   const plan = {
@@ -159,4 +187,33 @@ test("generated reach plans can be saved and invalid reach targets are rejected"
     await app.close();
     store.close();
   }
+});
+
+test("a short choreography prompt expands under independent response and storage budgets", async (t) => {
+  const store = openSqliteStore(":memory:");
+  const events = Array.from({ length: 12 }, (_, i) => ({
+    type: "wave", side: "both", cycles: 5, start: i * 2, end: (i + 1) * 2,
+  }));
+  const result = {
+    initial: "new", duration: 24, style: "natural", isolation: "wrist",
+    feet: "free", stop: "soft", frame: "character", finish: "hold", events,
+  };
+  const app = await buildApp(store, async () => JSON.stringify({ result }));
+  t.after(async () => { await app.close(); store.close(); });
+  const r = await app.inject({
+    method: "POST", url: "/api/auth/register",
+    payload: { email: "expansion@example.test", password: "only-offline-test" },
+  });
+  const headers = { cookie: String(r.headers["set-cookie"]).split(";")[0] };
+  const payload = { format: "choreography", prompt: "Both wrists, 60 cycles in 24 seconds." };
+  const generated = await app.inject({ method: "POST", url: "/api/generate/plan", headers, payload });
+  assert.equal(generated.statusCode, 200);
+  const plan = generated.json().plan;
+  assert.equal(plan.segments.length, 6);
+  assert.equal(plan.segments.flatMap((p: {operators: unknown[]}) => p.operators).length, 264);
+  const save = { title: '双手 "60" \\ test', plan };
+  const persisted = await app.inject({ method: "POST", url: "/api/plans", headers, payload: save });
+  assert.equal(persisted.statusCode, 201);
+  assert.deepEqual(persisted.json().plan.plan, plan);
+  console.log("Expansion bytes", Buffer.byteLength(JSON.stringify(payload)), Buffer.byteLength(generated.body), Buffer.byteLength(JSON.stringify(save)));
 });

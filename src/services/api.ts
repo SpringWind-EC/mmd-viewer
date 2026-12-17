@@ -2,7 +2,7 @@ import type { MotionPlan } from "../engine/MotionPlan";
 import type { MotionProgram, MotionSequence } from "../engine/MotionProgram";
 
 export type PlanData = MotionPlan | MotionProgram | MotionSequence;
-export type Account = { id: string; email: string; createdAt: string };
+export type Account = { id: string; email: string; nickname: string; createdAt: string };
 export type SavedPlan = {
   id: string;
   title: string;
@@ -12,11 +12,13 @@ export type SavedPlan = {
 };
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  if (typeof options?.body === "string" && new TextEncoder().encode(options.body).byteLength > 300_000)
+    throw new Error("Request exceeds 300,000 UTF-8 bytes. Shorten the plan or start a new sequence.");
   const response = await fetch(`/api${path}`, {
     credentials: "same-origin",
     ...options,
     headers: { "Content-Type": "application/json", ...options?.headers },
-  });
+  }).catch(() => { throw new Error("Cannot reach the API server. Check the connection or use Manual JSON."); });
   if (response.status === 204) return undefined as T;
   const body = await response.json().catch(() => {
     throw new Error("The API server is unavailable or returned an invalid response.");
@@ -34,6 +36,9 @@ export const accountApi = {
     method: "POST", body: JSON.stringify({ email, password }),
   }),
   logout: () => api<{ ok: boolean }>("/auth/logout", { method: "POST" }),
+  updateProfile: (nickname: string) => api<{ user: Account }>("/auth/profile", {
+    method: "PATCH", body: JSON.stringify({ nickname }),
+  }),
 };
 
 export const planApi = {
@@ -54,9 +59,8 @@ export async function generateText(kind: "motion", prompt: string): Promise<stri
   return response.text;
 }
 
-export async function generatePlan(prompt: string): Promise<MotionProgram> {
-  const response = await api<{ plan: MotionProgram }>("/generate/plan", {
-    method: "POST", body: JSON.stringify({ prompt }),
+export async function generatePlan(prompt: string, prior?: ReturnType<typeof import("../engine/PlanChain").planContext>) {
+  return api<{ plan: MotionProgram | MotionSequence; intent: import("../../server/src/choreography").Intent }>("/generate/plan", {
+    method: "POST", body: JSON.stringify({ prompt, format: "choreography", prior }),
   });
-  return response.plan;
 }

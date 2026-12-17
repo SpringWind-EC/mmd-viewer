@@ -72,6 +72,24 @@
   gap: 9px;
 }
 
+.motion-json-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.motion-json-heading button {
+  border: 0;
+  background: none;
+  color: #176580;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .motion-panel-form label {
   color: #31545d;
   font-size: 13px;

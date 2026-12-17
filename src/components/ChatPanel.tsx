@@ -1,17 +1,16 @@
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useRef, useState } from "react";
 import { isRawVmdJson, rawVmdJsonToMotion } from "../engine/RawVmdMotion";
 import { generateMotion } from "../services/generateMotion";
 import { generatePlan, type PlanData } from "../services/api";
-import type { MotionDraft } from "../types/motion-draft";
-import PlanLibrary from "./PlanLibrary";
+import { planContext, segmentsOf } from "../engine/PlanChain";
 import "./motionPanel.css";
 
 interface Props {
   onMotionGenerated: (motion: any) => void;
-  onPlanGenerated: (plan: PlanData) => void;
+  onPlanGenerated: (plan: PlanData, title:string, schedule?:string) => void;
+  schedule?: string;
   playbackError: string | null;
-  draft: MotionDraft;
-  setDraft: Dispatch<SetStateAction<MotionDraft>>;
+  current: PlanData | null;
 }
 
 type Mode = "ai" | "manual";
@@ -20,16 +19,17 @@ export default function ChatPanel({
   onMotionGenerated,
   onPlanGenerated,
   playbackError,
-  draft,
-  setDraft,
+  current,
+  schedule,
 }: Props) {
 
-  const [mode, setMode] = useState<Mode>("ai");
+  const [mode, setMode] = useState<Mode>(import.meta.env.DEV ? "manual" : "ai");
 
   const [prompt, setPrompt] = useState("");
   const [jsonInput, setJsonInput] = useState("");
-  const { plan: currentPlan, title: planTitle, revision: planRevision } = draft;
+  const motionFile = useRef<HTMLInputElement>(null);
 
+  const segments = segmentsOf(current);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,10 +43,7 @@ export default function ChatPanel({
     try {
       const motion = await generateMotion(prompt);
 
-      console.log("AI MOTION RESPONSE:", motion);
-
       onMotionGenerated(motion);
-      setDraft((current) => ({ ...current, plan: null }));
 
     } catch (err: any) {
       console.error(err);
@@ -61,16 +58,11 @@ export default function ChatPanel({
     setError(null);
 
     try {
-      const plan = await generatePlan(prompt);
-
-      console.log("AI MOTION PLAN:", plan);
-
-      onPlanGenerated(plan);
-      setDraft((current) => ({
-        plan,
-        title: prompt.trim().slice(0, 120) || "Untitled plan",
-        revision: current.revision + 1,
-      }));
+      const { plan,intent } = await generatePlan(prompt,planContext(current));
+      onPlanGenerated(plan,prompt.trim().slice(0,120),intent.style + " · " + intent.initial + " · " + intent.duration + " s · " +
+        intent.events.map(e => [e.start+"–"+e.end, "side" in e ? e.side : "", e.type,
+          "stride" in e ? "×"+e.steps+" · "+e.stride+" units" : "direction" in e ? e.direction : "target" in e ? e.target : "degrees" in e ? e.degrees+"°" : "cycles" in e ? "×"+e.cycles : ""
+        ].filter(Boolean).join(" ")).join(" · "));
     } catch (err: any) {
       console.error(err);
       setError((err as Error).message || "Motion plan generation failed");
@@ -82,20 +74,17 @@ export default function ChatPanel({
   // =========================
   // MANUAL JSON MODE
   // =========================
-  function handleManualSubmit() {
+  function handleManualSubmit(text: string) {
     setError(null);
 
     try {
-      const parsed = JSON.parse(jsonInput);
+      const parsed = JSON.parse(text);
 
       if (isRawVmdJson(parsed)) {
         const motion = rawVmdJsonToMotion(parsed);
 
-        console.log("RAW VMD JSON:", parsed);
-        console.log("COMPILED RAW VMD MOTION:", motion);
 
         onMotionGenerated(motion);
-        setDraft((current) => ({ ...current, plan: null }));
         return;
       }
 
@@ -107,8 +96,7 @@ export default function ChatPanel({
           setError("A motion sequence needs at least two segments with operators.");
           return;
         }
-        onPlanGenerated(parsed);
-        setDraft((current) => ({ plan: parsed, title: "Manual sequence", revision: current.revision + 1 }));
+        onPlanGenerated(parsed,"Manual sequence");
         return;
       }
 
@@ -126,10 +114,8 @@ export default function ChatPanel({
           return;
         }
 
-        console.log("MANUAL MOTION PLAN:", parsed);
 
-        onPlanGenerated(parsed);
-        setDraft((current) => ({ plan: parsed, title: "Manual plan", revision: current.revision + 1 }));
+        onPlanGenerated(parsed,"Manual plan");
         return;
       }
 
@@ -144,11 +130,10 @@ export default function ChatPanel({
       }
       
       onMotionGenerated(parsed);
-      setDraft((current) => ({ ...current, plan: null }));
 
     } catch (err) {
       console.error(err);
-      setError("Invalid JSON format");
+      setError(err instanceof Error ? err.message : "Invalid JSON format");
     }
   }
 
@@ -170,6 +155,7 @@ export default function ChatPanel({
         </button>
         <button
           type="button"
+          disabled={loading}
           onClick={() => setMode("manual")}
           className={mode === "manual" ? "is-active" : ""}
           aria-pressed={mode === "manual"}
@@ -184,6 +170,11 @@ export default function ChatPanel({
         </div>
       )}
 
+      {current && segments.length > 0 && <small role="status">
+        Current plan · {segments.length} {segments.length===1 ? "segment" : "segments"} · {segments.reduce((t,p)=>t+p.duration,0).toFixed(2)} s
+        {schedule && <details><summary>Last choreography</summary>{schedule}</details>}
+      </small>}
+
       {mode === "ai" && (
         <div className="motion-panel-form">
           <label htmlFor="motion-prompt">Describe a motion</label>
@@ -194,6 +185,8 @@ export default function ChatPanel({
             placeholder="A slow wave, then a small bow..."
             rows={4}
           />
+          <small>Say “from that pose” to continue a held plan. Use a new request to start over.</small>
+          <small>Each generation uses OpenAI API credits. Manual JSON runs locally.</small>
           <button
             type="button"
             onClick={handleGenerateMotionPlan}
@@ -215,7 +208,28 @@ export default function ChatPanel({
 
       {mode === "manual" && (
         <div className="motion-panel-form">
-          <label htmlFor="motion-json">Motion JSON</label>
+          <div className="motion-json-heading">
+            <label htmlFor="motion-json">Motion JSON</label>
+            <button type="button" disabled={loading} onClick={() => motionFile.current?.click()}>
+              {loading ? "Loading…" : "Load JSON file"}
+            </button>
+            <input ref={motionFile} type="file" hidden accept=".json,application/json"
+              aria-label="Motion JSON file" onChange={async event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (!file) return;
+                setLoading(true);
+                try {
+                  // Long performances can take tens of MB. Avoid laying
+                  // out the entire file in the editable text area.
+                  handleManualSubmit(await file.text());
+                } catch {
+                  setError("Could not read the selected motion file.");
+                } finally {
+                  setLoading(false);
+                }
+              }} />
+          </div>
           <textarea
             id="motion-json"
             value={jsonInput}
@@ -226,7 +240,8 @@ export default function ChatPanel({
           />
           <button
             type="button"
-            onClick={handleManualSubmit}
+            disabled={loading}
+            onClick={() => handleManualSubmit(jsonInput)}
             className="motion-action motion-action-secondary"
           >
             Apply JSON Motion
@@ -234,15 +249,6 @@ export default function ChatPanel({
         </div>
       )}
 
-      <PlanLibrary
-        currentPlan={currentPlan}
-        suggestedTitle={planTitle}
-        revision={planRevision}
-        onLoad={(plan) => {
-          setDraft((current) => ({ ...current, plan }));
-          onPlanGenerated(plan);
-        }}
-      />
 
     </section>
   );

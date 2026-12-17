@@ -6,9 +6,12 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CCDIKSolver } from "three/examples/jsm/animation/CCDIKSolver.js";
 
 import { MotionPlayer } from "../engine/MotionPlayer";
-import { appendMotionProgram, compileMotionPlan, compileMotionSequence } from "../engine/MotionCompiler";
-import type { MotionProgram } from "../engine/MotionProgram";
+import { constraintNotice } from "../engine/MotionTracks";
+import { compileMotionPlan, compileMotionSequence } from "../engine/MotionCompiler";
+import { completePlan } from "../engine/PlanChain";
+import { planSchema } from "../../server/src/plan-schema";
 import ChatPanel from "../components/ChatPanel";
+import SiteHeader from "../components/SiteHeader";
 import { VMDExporter } from "../engine/VMDExporter";
 import type { PlanData } from "../services/api";
 import type { MotionDraft } from "../types/motion-draft";
@@ -28,12 +31,23 @@ export default function MMDPage({ draft, setDraft }: Props) {
   const helperRef = useRef<any>(null);
   const meshRef = useRef<any>(null);
   const nativeMixerRef = useRef<THREE.AnimationMixer | null>(null);
-  const previousProgramMotionRef = useRef<ReturnType<typeof compileMotionPlan> | null>(null);
 
   const [motionData, setMotionData] = useState<any>(null);
-  const [pendingPlan, setPendingPlan] = useState<PlanData | null>(draft.plan);
+  const [pending, setPending] = useState<{plan:PlanData; title?:string; schedule?:string} | null>(draft.plan ? {plan:draft.plan} : null);
+  const [schedule,setSchedule] = useState<string>();
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [playerVersion, setPlayerVersion] = useState(0);
+  const [showMannequin, setShowMannequin] = useState(import.meta.env.DEV);
+  const [mannequin, setMannequin] = useState<THREE.Group | null>(null);
+  const [modelFailed, setModelFailed] = useState(false);
+  const [controlsOpen, setControlsOpen] = useState(() =>
+    !import.meta.env.DEV || window.innerWidth > 1024);
+
+  useEffect(() => {
+    if (!mannequin || !meshRef.current) return;
+    mannequin.visible = showMannequin;
+    meshRef.current.visible = !showMannequin;
+  }, [mannequin, showMannequin]);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -42,6 +56,7 @@ export default function MMDPage({ draft, setDraft }: Props) {
     let animationFrameId = 0;
     let qaProgress: number | null = null;
     let mesh: any = null;
+    let releaseMannequin: (() => void) | undefined;
     let sortedPmxBonesData: any[] | null = null;
 
     const previousBodyOverflow = document.body.style.overflow;
@@ -65,7 +80,8 @@ export default function MMDPage({ draft, setDraft }: Props) {
       1000
     );
 
-    camera.position.set(0, 15, 40);
+    if (import.meta.env.DEV) camera.position.set(0, 3, Math.max(34, 18 / camera.aspect));
+    else camera.position.set(0, 15, 40);
 
     // =========================
     // Renderer
@@ -115,7 +131,7 @@ export default function MMDPage({ draft, setDraft }: Props) {
     controls.minPolarAngle = 0;
     controls.maxPolarAngle = Math.PI;
 
-    controls.target.set(0, 10, 0);
+    controls.target.set(0, import.meta.env.DEV ? 1.5 : 10, 0);
     controls.update();
 
     if (import.meta.env.DEV) {
@@ -232,7 +248,6 @@ export default function MMDPage({ draft, setDraft }: Props) {
 
         mesh = mmd.mesh;
         meshRef.current = mesh;
-        previousProgramMotionRef.current = null;
 
         mesh.castShadow = true;
         mesh.receiveShadow = true;
@@ -240,12 +255,23 @@ export default function MMDPage({ draft, setDraft }: Props) {
         // Keep model aligned with your floor/camera setup
         mesh.position.set(0, -10, 0);
 
-        // Debug bone names
-        mesh.skeleton.bones.forEach((bone: any, index: number) => {
-          console.log(index, bone.name);
-        });
-
         scene.add(mesh);
+        if (import.meta.env.DEV) {
+          mesh.visible = false;
+          import("../engine/Mannequin").then(async ({ loadMannequin, disposeMannequin }) => {
+            if (disposed) return;
+            const display = await loadMannequin(mesh);
+            if (disposed) return disposeMannequin(display);
+            scene.add(display);
+            releaseMannequin = () => disposeMannequin(display);
+            setMannequin(display);
+          }).catch((error) => {
+            if (disposed) return;
+            console.error("Could not load development mannequin", error);
+            mesh.visible = true;
+            setModelFailed(true);
+          });
+        }
 
         // =========================
         // BUILT-IN PMX IK SETUP
@@ -305,9 +331,7 @@ export default function MMDPage({ draft, setDraft }: Props) {
 
     const clock = new THREE.Clock();
 
-    const animate = () => {
-      animationFrameId = requestAnimationFrame(animate);
-
+    const updatePose = () => {
       const delta = clock.getDelta();
 
       // Let MMD helper update first.
@@ -362,11 +386,35 @@ export default function MMDPage({ draft, setDraft }: Props) {
       }
 
       controls.update();
+    };
 
+    const animate = () => {
+      animationFrameId = requestAnimationFrame(animate);
+      updatePose();
       renderer.render(scene, camera);
     };
 
     animate();
+
+    if (import.meta.env.DEV) {
+      // Offline captures need an atomic seek, PMX solve and canvas readback.
+      // Keep the normal viewer's pose path, even when encoding is slower
+      // than real time. A null seek returns control to the animation loop.
+      Object.assign(window, {
+        __mmdQaCapture: (progress: number | null, prepare?: (view: {
+          mesh: THREE.SkinnedMesh; scene: THREE.Scene; camera: THREE.PerspectiveCamera;
+          renderer: THREE.WebGLRenderer;
+        }) => void) => {
+          cancelAnimationFrame(animationFrameId);
+          qaProgress = progress;
+          if (progress === null) return animate();
+          updatePose();
+          prepare?.({ mesh, scene, camera, renderer });
+          renderer.render(scene, camera);
+          return renderer.domElement;
+        },
+      });
+    }
 
     // =========================
     // Resize Support
@@ -394,7 +442,9 @@ export default function MMDPage({ draft, setDraft }: Props) {
       cancelAnimationFrame(animationFrameId);
 
       controls.dispose();
+      releaseMannequin?.();
       if (import.meta.env.DEV) {
+        delete (window as Window & { __mmdQaCapture?: unknown }).__mmdQaCapture;
         delete (window as Window & { __mmdQaView?: unknown }).__mmdQaView;
         delete (window as Window & { __mmdQaProgress?: unknown }).__mmdQaProgress;
         delete (window as Window & { __mmdQaDuration?: unknown }).__mmdQaDuration;
@@ -432,21 +482,21 @@ export default function MMDPage({ draft, setDraft }: Props) {
   // =========================
 
   useEffect(() => {
-    if (!pendingPlan || !meshRef.current) return;
+    if (!pending || !meshRef.current) return;
+    const {plan:pendingPlan,title} = pending;
     try {
       const next = "segments" in pendingPlan
         ? compileMotionSequence(pendingPlan, meshRef.current)
-        : "operators" in pendingPlan && (pendingPlan as MotionProgram).continuePrevious
-          ? appendMotionProgram(previousProgramMotionRef.current, pendingPlan as MotionProgram, meshRef.current)
-          : compileMotionPlan(pendingPlan, meshRef.current);
-      previousProgramMotionRef.current = next;
+        : compileMotionPlan(pendingPlan, meshRef.current);
+      const notice = constraintNotice(next);
+      if (title) setDraft(current=>({plan:pendingPlan,title,revision:current.revision+1}));
+      setSchedule(pending.schedule);
       setMotionData(next);
-      setPlaybackError(null);
+      setPlaybackError(notice);
     } catch (error) {
-      setMotionData(null);
       setPlaybackError(error instanceof Error ? error.message : "Could not resolve motion plan.");
     }
-  }, [pendingPlan, playerVersion]);
+  }, [pending, playerVersion,setDraft]);
 
   useEffect(() => {
     if (!motionData || !playerRef.current) {
@@ -511,7 +561,7 @@ export default function MMDPage({ draft, setDraft }: Props) {
       return;
     }
 
-    const vmd = VMDExporter.export(motionData);
+    const vmd = VMDExporter.export(motionData, playerRef.current);
     const safeBuffer = new Uint8Array(vmd);
 
     const blob = new Blob([safeBuffer], {
@@ -530,27 +580,57 @@ export default function MMDPage({ draft, setDraft }: Props) {
 
   return (
     <>
+      <SiteHeader overlay />
       {/* Three.js Canvas */}
       <div ref={mountRef} className="mmd-stage" />
 
+      {import.meta.env.DEV && (
+        <aside className="model-view" aria-label="Development model"
+          data-model={modelFailed ? "cyrene" : !mannequin ? "loading" : showMannequin ? "mannequin" : "cyrene"}>
+          {modelFailed ? <span role="alert">Mannequin unavailable · Showing Cyrene</span>
+            : !mannequin ? <span role="status">Loading mannequin…</span> : <>
+              <div role="group" aria-label="Display model">
+                <button type="button" aria-pressed={showMannequin}
+                  onClick={() => setShowMannequin(true)}>Mannequin</button>
+                <button type="button" aria-pressed={!showMannequin}
+                  onClick={() => setShowMannequin(false)}>Cyrene</button>
+              </div>
+              {showMannequin && <div className="model-sides">
+                <span>Right</span><span>Left</span>
+              </div>}
+            </>}
+        </aside>
+      )}
+
       {/* Chat UI Overlay */}
       <div className="mmd-controls">
-        <ChatPanel
-          onMotionGenerated={(motion) => {
-            setPendingPlan(null);
-            previousProgramMotionRef.current = null;
-            setMotionData(motion);
-            setPlaybackError(null);
-          }}
-          onPlanGenerated={(plan) => {
-            setMotionData(null);
-            setPendingPlan(plan);
-            setPlaybackError(null);
-          }}
-          playbackError={playbackError}
-          draft={draft}
-          setDraft={setDraft}
-        />
+        {import.meta.env.DEV && (
+          <button type="button" className="controls-toggle" aria-expanded={controlsOpen}
+            aria-controls="motion-input" onClick={() => setControlsOpen(!controlsOpen)}>
+            {controlsOpen ? "Hide controls" : "Show controls"}
+          </button>
+        )}
+        <div id="motion-input" hidden={!controlsOpen}>
+          <ChatPanel
+            onMotionGenerated={(motion) => {
+              setPending(null);
+              setDraft(current=>({...current,plan:null}));
+              setMotionData(motion);
+              setPlaybackError(null);
+            }}
+            schedule={schedule}
+            onPlanGenerated={(fragment,title,description) => {
+              const plan = completePlan(draft.plan,fragment);
+              const valid = planSchema.safeParse(plan);
+              if (!valid.success) throw Error("Check the plan’s durations, operators and targets. " + valid.error.issues[0].message);
+              if (description && new TextEncoder().encode(JSON.stringify({ title, plan })).byteLength > 300_000)
+                throw Error("The complete draft would exceed 300,000 UTF-8 bytes. Shorten the continuation or start a new plan.");
+              setPending({plan,title,schedule:description});
+            }}
+            playbackError={playbackError}
+            current={draft.plan}
+          />
+        </div>
       </div>
 
       {/* Buttons Overlay */}

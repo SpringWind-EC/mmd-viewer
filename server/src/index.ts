@@ -4,6 +4,8 @@ import { loadEnvFile } from "node:process";
 import { buildApp } from "./app.js";
 import { openSqliteStore } from "./sqlite-store.js";
 
+// Shell settings take precedence. Keep the local API key out of Vite's client env.
+if (existsSync(".env.openai.local")) loadEnvFile(".env.openai.local");
 if (existsSync(".env")) loadEnvFile(".env");
 
 const store = openSqliteStore(resolve(process.env.DATABASE_FILE ?? "./data/mmd-viewer.sqlite"));

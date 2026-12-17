@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { vmdPositionToViewer, vmdRotationToViewer } from "../qieqie-work/vmd-coordinates.mjs";
+import { vmdPositionToViewer, vmdRotationToViewer } from "./helpers/vmd-coordinates.mjs";
 
 // MJPEG in AVI needs no separate encoder: every rendered JPEG is one video frame.
 function chunk(id, payload) {
@@ -135,7 +135,8 @@ async function waitFor(expression) {
     await new Promise((done) => setTimeout(done, 100));
   }
   const pageText = await evalPage("document.body?.innerText?.slice(0, 800) ?? ''");
-  throw new Error(`Timed out: ${expression}\nPage text: ${pageText}`);
+  const actualDuration = await evalPage("window.__mmdQaDuration?.() ?? null");
+  throw new Error(`Timed out: ${expression}\nActual duration: ${actualDuration}\nPage text: ${pageText}`);
 }
 async function click(label) {
   const point = await evalPage(`(() => {
@@ -156,16 +157,16 @@ async function apply(plan, expectedDuration) {
     field.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await click("Apply JSON Motion");
-  await waitFor(`window.__mmdQaDuration?.() === ${expectedDuration}`);
+  await waitFor(`Math.abs((window.__mmdQaDuration?.() ?? NaN) - ${expectedDuration}) < 1e-6`);
   const error = await evalPage("document.querySelector('.motion-panel-error')?.textContent ?? null");
   if (error) throw new Error(error);
 }
 
 const views = [
-  ["front", 0, 5, 40],
-  ["right_side", Math.PI / 2, 5, 40],
-  ["back", Math.PI, 5, 40],
-  ["left_side", -Math.PI / 2, 5, 40],
+  ["front", 0, 1, 36],
+  ["right_side", Math.PI / 2, 1, 36],
+  ["back", Math.PI, 1, 36],
+  ["left_side", -Math.PI / 2, 1, 36],
   ["upper_close", Math.PI / 4, 7, 23],
   ["hand_close", Math.PI / 4, 2, 10],
   ["hand_profile", -Math.PI / 2, 2, 10],
@@ -190,6 +191,17 @@ try {
     await send("Page.reload", { ignoreCache: true });
   }
   await waitFor("typeof window.__mmdQaProgress === 'function'");
+  const model = process.env.MOTION_VIDEO_MODEL ?? "mannequin";
+  if (!["mannequin", "cyrene"].includes(model)) throw new Error("MOTION_VIDEO_MODEL must be mannequin or cyrene.");
+  await waitFor("!!document.querySelector('[data-model=mannequin], [data-model=cyrene]')");
+  if (await evalPage("!!document.querySelector('.model-view [role=alert]')") && model === "mannequin") {
+    throw new Error("The requested mannequin failed to load.");
+  }
+  if (!await evalPage(`!!document.querySelector('[data-model=${model}]')`)) {
+    await click(model === "cyrene" ? "Cyrene" : "Mannequin");
+    await waitFor(`!!document.querySelector('[data-model=${model}]')`);
+  }
+  if (await evalPage("!!document.querySelector('#motion-input[hidden]')")) await click("Show controls");
   if (!await evalPage("!!document.querySelector('#motion-json')")) {
     await waitFor("[...document.querySelectorAll('button')].some((button) => button.textContent.trim() === 'Manual JSON')");
     await click("Manual JSON");
@@ -221,6 +233,7 @@ try {
     }
     await new Promise((done) => setTimeout(done, 180));
     const frames = [];
+    const jointTrajectory = [];
     for (let index = 0; index < count; index++) {
       await evalPage(`window.__mmdQaProgress(${(captureStart + (totalDuration - captureStart) * index / (count - 1)) / totalDuration})`);
       if (name.startsWith("right_foot_tracking_")) {
@@ -229,6 +242,11 @@ try {
         await evalPage(`window.__mmdQaView(${azimuth}, Math.PI / 2, ${foot[1]}, ${radius}, ${foot[0]}, ${foot[2]})`);
       }
       await evalPage("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+      if (process.env.MOTION_VIDEO_DIAGNOSTICS === "trajectory") {
+        const names = ["センター", "下半身", "上半身", "右腕", "右ひじ", "右手首", "左腕", "左ひじ", "左手首", "右足首", "左足首"];
+        jointTrajectory.push({ time: (totalDuration - captureStart) * index / (count - 1),
+          positions: await evalPage(`window.__mmdQaBones(${JSON.stringify(names)})`) });
+      }
       const shot = await send("Page.captureScreenshot", { format: "jpeg", quality: 85, captureBeyondViewport: false,
         clip: { x: 400, y: 45, width: 570, height: 730, scale: 1 } });
       frames.push(Buffer.from(shot.data, "base64"));
@@ -237,6 +255,9 @@ try {
     await writeFile(resolve(output, `${name}-first.jpg`), frames[0]);
     await writeFile(resolve(output, `${name}-middle.jpg`), frames[Math.floor(frames.length / 2)]);
     await writeFile(resolve(output, `${name}-last.jpg`), frames.at(-1));
+    if (jointTrajectory.length) {
+      await writeFile(resolve(output, `${name}-joints.json`), JSON.stringify(jointTrajectory, null, 2));
+    }
     if (process.env.MOTION_VIDEO_DIAGNOSTICS === "1") {
       const names = ["下半身", "上半身", "首", "右肩", "右腕", "右ひじ", "右腕捩", "右手首", "左肩", "左腕", "左ひじ", "左腕捩", "左手首"];
       const diagnostics = await evalPage(`({ rotations: window.__mmdQaBoneRotations(${JSON.stringify(names)}), positions: window.__mmdQaBones(${JSON.stringify(names)}) })`);

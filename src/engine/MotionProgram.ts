@@ -3,6 +3,21 @@ import type { FingerJointName, FingerName } from "./primitives";
 
 export type MotionSide = "right" | "left" | "both";
 
+export interface MechanicsOptions {
+  phrasing?: { version: 1; linked?: boolean; accent: number; sway: number; bounce: number };
+  balance?: number;
+  coordination?: number;
+  anticipation?: number;
+  followThrough?: number;
+  relaxation?: number;
+  clearance?: number;
+  stillTorso?: boolean;
+  levelShoulders?: boolean;
+  steadyHead?: boolean;
+  planted?: boolean;
+  preciseStop?: boolean;
+}
+
 export type BodyEffector =
   | "head"
   | "gaze"
@@ -35,17 +50,33 @@ export type FacingTarget =
   | "down";
 
 export type MotionOperator =
+  | { type: "hold"; startTime?: number; endTime?: number }
+  | import("./MotionPath").MotionPath
+  | {
+      // Rotate the entire rig, including both foot IK targets, about its root.
+      // Unwrapped angles allow a sequence of turns through a full revolution.
+      type: "turn_body";
+      yaw: number;
+      from?: number;
+      continuous?: boolean;
+      startTime?: number;
+      endTime?: number;
+    }
   | {
       // Model-space offsets in MMD units. Move the pelvis while planted foot IK
       // targets remain in place; the leg IK chain supplies the knee bend.
       type: "place_body";
       offset: { right: number; up: number; forward: number };
+      from?: { right: number; up: number; forward: number };
+      continuous?: boolean;
+      releaseCrouch?: boolean;
       startTime?: number;
       endTime?: number;
     }
   | {
       // Independent foot target, relative to its rest position in MMD units.
       type: "place_foot";
+      contact?: "step" | "slide";
       side: "right" | "left";
       offset: { right: number; up: number; forward: number };
       // Continue a moving foot from an explicit prior target without snapping
@@ -81,6 +112,7 @@ export type MotionOperator =
   | {
       // Set local foot orientation without moving its IK target.
       type: "pose_ankle";
+      pivot?: "heel" | "toe";
       side: "right" | "left";
       pitch?: number;
       yaw?: number;
@@ -214,6 +246,7 @@ export type MotionOperator =
     }
   | {
       type: "reach";
+      arc?: number;
       effector: "right_hand" | "left_hand";
       anchor: "head" | "chest" | "hips";
       // Fractions of arm length in body-relative right/up/forward directions.
@@ -280,6 +313,9 @@ export type MotionOperator =
     };
 
 export interface MotionProgram {
+  // Choreography targets are bind-relative. Root turns remain incremental.
+  poseSpace?: "absolute";
+  mechanics?: false | MechanicsOptions;
   duration: number;
   operators: MotionOperator[];
   // Append this segment as relative changes to the previous program's final pose.

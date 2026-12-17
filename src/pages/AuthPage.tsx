@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { accountApi } from "../services/api";
+import SiteHeader from "../components/SiteHeader";
 import "./authPage.css";
 
 interface Props {
@@ -25,7 +26,7 @@ export default function AuthPage({ mode }: Props) {
   useEffect(() => {
     let active = true;
     accountApi.me()
-      .then(({ user }) => { if (active && user) navigate("/MMD", { replace: true }); })
+      .then(({ user }) => { if (active && user) navigate("/profile", { replace: true }); })
       .catch(() => { /* The form can still report an API error on submit. */ })
       .finally(() => { if (active) setChecking(false); });
     return () => { active = false; };
@@ -43,7 +44,7 @@ export default function AuthPage({ mode }: Props) {
     try {
       if (mode === "register") await accountApi.register(email.trim(), password);
       else await accountApi.login(email.trim(), password);
-      navigate("/MMD", { replace: true });
+      navigate("/profile", { replace: true });
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -53,13 +54,19 @@ export default function AuthPage({ mode }: Props) {
 
   return (
     <main className="auth-page">
-      <header className="auth-header">
-        <Link to="/MMD" className="auth-brand"><span className="auth-brand-mark" aria-hidden="true" />Motion Studio</Link>
-        <Link to="/MMD" className="auth-back">Back to viewer</Link>
-      </header>
+      <SiteHeader />
       <div className="auth-main">
+        <aside className="auth-showcase" aria-hidden="true">
+          <span className="auth-showcase-label">THE ART OF MOVEMENT</span>
+          <div className="auth-orbit"><span className="auth-orbit-center">✳</span><span className="auth-orbit-dot auth-orbit-dot-one" /><span className="auth-orbit-dot auth-orbit-dot-two" /></div>
+          <h2>Every great motion<br />starts with an idea.</h2>
+          <p>Shape, save, and revisit your motion plans in one creative space.</p>
+          <div className="auth-showcase-index">01 — CREATE &nbsp;&nbsp; 02 — REFINE &nbsp;&nbsp; 03 — MOVE</div>
+        </aside>
         <section className="auth-panel" aria-labelledby="auth-title">
+          <span className="auth-kicker">YOUR STUDIO STARTS HERE</span>
           <h1 id="auth-title">{mode === "register" ? "Create account" : "Sign in"}</h1>
+          <p className="auth-subtitle">{mode === "register" ? "Create your space to save and manage every motion." : "Welcome back. Your motions are waiting for you."}</p>
           <nav className="auth-tabs" aria-label="Account pages">
             <Link to="/login" aria-current={mode === "login" ? "page" : undefined}>Sign in</Link>
             <Link to="/signup" aria-current={mode === "register" ? "page" : undefined}>Create account</Link>
@@ -81,6 +88,7 @@ export default function AuthPage({ mode }: Props) {
               <button type="submit" disabled={busy}>{busy ? "Please wait..." : mode === "register" ? "Create account" : "Sign in"}</button>
             </form>
           )}
+          <p className="auth-footnote">{mode === "register" ? "Already have an account?" : "New to Motion Studio?"} <Link to={mode === "register" ? "/login" : "/signup"}>{mode === "register" ? "Sign in" : "Create an account"}</Link></p>
         </section>
       </div>
     </main>

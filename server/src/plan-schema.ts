@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { travelTargets, turnTargets, validPath } from "../../src/engine/MotionPath.js";
 
 const intensity = z.enum(["mild", "medium", "strong"]);
 const side = z.enum(["left", "right", "both"]);
@@ -15,12 +16,12 @@ const effector = z.enum(["head", "gaze", "torso", "hips", "right_hand", "left_ha
 const facing = z.enum(["viewer", "forward", "left", "right", "up", "down"]);
 const bodyOffset = z.object({
   right: z.number().finite().min(-1).max(1),
-  up: z.number().finite().min(-5.2).max(1),
+  up: z.number().finite().min(-5.2).max(5.2),
   forward: z.number().finite().min(-2).max(2),
 });
 const footOffset = z.object({
   right: z.number().finite().min(-5.5).max(5.5),
-  up: z.number().finite().min(-1.7).max(1.5),
+  up: z.number().finite().min(-1.7).max(3.5),
   forward: z.number().finite().min(-4.1).max(4),
 });
 
@@ -64,15 +65,21 @@ function safeReachTarget(item: {
 }
 
 const operator = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("place_body"), offset: bodyOffset, ...timing }),
+  z.object({ type: z.literal("turn_body"), yaw: z.number().finite().min(-720).max(720),
+    from: z.number().finite().min(-720).max(720).optional(),
+    continuous: z.boolean().optional(), ...timing }),
+  z.object({ type: z.literal("place_body"), offset: bodyOffset,
+    from: bodyOffset.optional(), continuous: z.boolean().optional(),
+    releaseCrouch: z.boolean().optional(), ...timing }),
   z.object({ type: z.literal("place_foot"), side: z.enum(["right", "left"]), offset: footOffset,
+    contact: z.enum(["step", "slide"]).optional(),
     from: footOffset.optional(), extendedReach: z.boolean().optional(), ...timing }),
   z.object({
     type: z.literal("pose_pelvis"),
-    pitch: z.number().finite().min(-15).max(15).optional(),
+    pitch: z.number().finite().min(-30).max(30).optional(),
     yaw: z.number().finite().min(-60).max(60).optional(),
     roll: z.number().finite().min(-20).max(20).optional(),
-    from: z.object({ pitch: z.number().finite().min(-15).max(15).optional(),
+    from: z.object({ pitch: z.number().finite().min(-30).max(30).optional(),
       yaw: z.number().finite().min(-60).max(60).optional(),
       roll: z.number().finite().min(-20).max(20).optional() }).optional(),
     continuous: z.boolean().optional(),
@@ -92,6 +99,7 @@ const operator = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("pose_ankle"),
+    pivot: z.enum(["heel", "toe"]).optional(),
     side: z.enum(["right", "left"]),
     pitch: z.number().finite().min(-45).max(45).optional(),
     yaw: z.number().finite().min(-35).max(35).optional(),
@@ -202,6 +210,7 @@ const operator = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("reach"),
+    arc: z.number().min(-1).max(1).optional(),
     effector: z.enum(["right_hand", "left_hand"]),
     anchor: z.enum(["head", "chest", "hips"]),
     offset: z.object({
@@ -220,25 +229,55 @@ const operator = z.discriminatedUnion("type", [
   z.object({ type: z.literal("shift_weight"), direction: z.enum(["forward", "back", "left", "right", "down"]), intensity: intensity.optional(), ...timing }),
 ]);
 
-type Operator = z.infer<typeof operator>;
+// Advanced authored paths can be saved and reopened. Keep the live generator
+// on the smaller, constrained vocabulary used by its prompt.
+const point = z.tuple([z.number(), z.number(), z.number(), z.number()]);
+const authoredPath = z.object({
+  type: z.enum(["travel_path", "turn_path"]),
+  target: z.enum([...travelTargets, ...turnTargets]),
+  points: z.array(point).min(2).max(24),
+  ...timing,
+}).refine(validPath, "Invalid path target, bounds or phases.");
+const manualOperator = z.union([operator, authoredPath, z.object({ type: z.literal("hold"), ...timing })]);
+type Operator = z.infer<typeof manualOperator>;
 function validateOperatorRelationships(
   program: { duration: number; operators: Operator[] },
   context: z.RefinementCtx
 ) {
   if ("continuePrevious" in program && program.continuePrevious) {
     const relativeControls = new Set([
-      "place_body", "place_foot", "pose_pelvis", "pose_spine", "pose_ankle", "pose_toe",
+      "turn_body", "place_body", "place_foot", "pose_pelvis", "pose_spine", "pose_ankle", "pose_toe",
       "pose_torso", "pose_waist", "pose_head", "pose_neck", "bend_elbow", "pose_arm", "pose_forearm", "pose_wrist", "pose_palm", "finger",
     ]);
     program.operators.forEach((item, index) => {
-      if (!relativeControls.has(item.type)) context.addIssue({
+      const target = "poseSpace" in program && program.poseSpace === "absolute" &&
+        (item.type === "hold" || item.type === "reach" || (item.type === "oscillate" &&
+        item.effector.endsWith("_hand") && item.axis === "horizontal" && Number.isInteger(item.cycles)));
+      if (!target && !relativeControls.has(item.type)) context.addIssue({
         code: "custom", path: ["operators", index],
         message: "Continuing segments require numeric pose and placement operators.",
       });
     });
   }
   program.operators.forEach((item, index) => {
+    if ((item.startTime ?? 0) >= (item.endTime ?? program.duration) || (item.endTime ?? program.duration) > program.duration) {
+      context.addIssue({ code:"custom", path:["operators", index], message:"Set operator times within the segment duration, with start before end." });
+    }
     const continuing = "continuePrevious" in program && program.continuePrevious;
+    if (item.type === "place_body" && item.offset.up > 1 && !continuing) {
+      context.addIssue({ code: "custom", path: ["operators", index, "offset", "up"],
+        message: "An upward body move above one unit requires a continuing segment." });
+    }
+    if (item.type === "place_body" && item.releaseCrouch &&
+        (!continuing || item.offset.up <= 0)) {
+      context.addIssue({ code: "custom", path: ["operators", index, "releaseCrouch"],
+        message: "Releasing a crouch requires an upward move in a continuing segment." });
+    }
+    if (item.type === "turn_body" && item.from !== undefined &&
+        Math.abs(item.yaw - item.from) > 120) {
+      context.addIssue({ code: "custom", path: ["operators", index, "yaw"],
+        message: "Split a whole-body turn into stages of at most 120 degrees so interpolation follows the intended direction." });
+    }
     if (item.type === "pose_forearm" && Math.abs(item.roll) > 40 && !continuing) {
       context.addIssue({
         code: "custom", path: ["operators", index, "roll"],
@@ -293,7 +332,7 @@ function validateOperatorRelationships(
       const forward = Math.abs(item.offset.forward);
       const requiredLift = forward > 3 ? 1.2 : forward > 2 ? 0.7 : 0;
       const unsafeInitialPlacement = !continuing && (
-        Math.abs(item.offset.right) > 1.5 || item.offset.up < requiredLift
+        Math.abs(item.offset.right) > 1.5 || item.offset.up > 1.5 || item.offset.up < requiredLift
       );
       if (item.extendedReach && !continuing) {
         context.addIssue({ code: "custom", path: ["operators", index, "extendedReach"],
@@ -389,15 +428,29 @@ function validateOperatorRelationships(
   });
 }
 
+const strength = z.number().min(0).max(1).optional();
+const mechanics = z.union([z.literal(false), z.object({
+  phrasing: z.strictObject({
+    version: z.literal(1), linked: z.boolean().optional(), accent: z.number().min(-.75).max(.75),
+    sway: z.number().min(0).max(1), bounce: z.number().min(0).max(1),
+  }).optional(),
+  balance: strength, coordination: strength, anticipation: strength,
+  followThrough: strength, relaxation: strength, clearance: strength,
+  stillTorso: z.boolean().optional(), levelShoulders: z.boolean().optional(),
+  steadyHead: z.boolean().optional(), planted: z.boolean().optional(),
+  preciseStop: z.boolean().optional(),
+}).strict()]).optional();
 const common = {
+  mechanics,
   duration: z.number().finite().min(0.5).max(5),
   continuePrevious: z.boolean().optional(),
   holdFinalPose: z.boolean().optional(),
   loop: z.boolean().optional(),
 };
 
+const poseSpace = z.literal("absolute").optional();
 const individualPlanSchema = z.union([
-  z.object({ ...common, operators: z.array(operator).min(1).max(100) }),
+  z.object({ ...common, poseSpace, operators: z.array(manualOperator).min(1).max(100) }),
   z.object({ ...common, actions: z.array(action).min(1).max(100) }),
 ]).superRefine((plan, context) => {
   if (!("operators" in plan)) return;
@@ -409,10 +462,11 @@ const individualPlanSchema = z.union([
   });
 });
 
-const sequenceSegmentSchema = z.object({
+export const sequenceSegmentSchema = z.object({
+  poseSpace,
   ...common,
   duration: z.number().finite().min(0.25).max(5),
-  operators: z.array(operator).min(1).max(100),
+  operators: z.array(manualOperator).min(1).max(100),
 }).superRefine((segment, context) => {
   validateOperatorRelationships(segment, context);
   segment.operators.forEach((item, index) => {
@@ -482,5 +536,5 @@ export const generatedProgramSchema = z.object({
 
 export const planInputSchema = z.object({
   title: z.string().trim().min(1).max(120),
-  plan: planSchema,
+  plan: planSchema.refine(p => !("continuePrevious" in p && p.continuePrevious), "Save the complete sequence including its starting plan."),
 });

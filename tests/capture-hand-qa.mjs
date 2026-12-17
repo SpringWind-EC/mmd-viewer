@@ -97,6 +97,10 @@ try {
   await send("Page.reload", { ignoreCache: true });
   await waitFor("!!document.querySelector('.mmd-stage canvas')");
   await waitFor("typeof window.__mmdQaBones === 'function'");
+  // The development mannequin has mitten hands. Inspect the actual finger mesh.
+  await waitFor("!!document.querySelector('[data-model=mannequin], [data-model=cyrene]')");
+  if (await evaluate("!!document.querySelector('[data-model=mannequin]')")) await click("Cyrene");
+  await waitFor("!!document.querySelector('[data-model=cyrene]')");
   await click("Manual JSON");
   await waitFor("!!document.querySelector('#motion-json')");
   const selected = process.env.HAND_QA_CASES?.split(",");

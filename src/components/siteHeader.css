@@ -1,0 +1,15 @@
+.site-header { box-sizing: border-box; width: 100%; min-height: 76px; padding: 0 clamp(20px, 5vw, 72px); display: flex; align-items: center; justify-content: space-between; gap: 20px; border-bottom: 1px solid #dbe8e6; background: rgba(250,253,251,.93); color: #153b37; font: 600 14px/1.3 system-ui, 'Segoe UI', sans-serif; }
+.site-header-overlay { position: fixed; top: 0; left: 0; right: 0; z-index: 55; box-shadow: 0 10px 28px rgba(9,38,42,.12); backdrop-filter: blur(14px); }
+.site-brand { display: inline-flex; align-items: center; gap: 11px; color: #153b37; text-decoration: none; font-size: 21px; font-weight: 800; letter-spacing: -.9px; white-space: nowrap; }
+.site-brand > span:last-child > span { color: #159a76; }
+.site-brand-symbol { width: 29px; height: 29px; display: flex; align-items: center; gap: 3px; transform: rotate(-15deg); }
+.site-brand-symbol i { display: block; width: 5px; border-radius: 9px; background: #159a76; }
+.site-brand-symbol i:nth-child(1) { height: 13px; }.site-brand-symbol i:nth-child(2) { height: 26px; }.site-brand-symbol i:nth-child(3) { height: 18px; }
+.site-nav { display: flex; align-items: center; gap: clamp(10px, 2vw, 29px); }
+.site-nav a, .site-nav button { border: 0; background: transparent; color: #536e6a; text-decoration: none; font: inherit; white-space: nowrap; cursor: pointer; }
+.site-nav a:hover, .site-nav button:hover, .site-nav .is-active { color: #0c8062; }
+.site-nav .site-nav-cta { padding: 11px 17px; border-radius: 9px; background: #113d36; color: #fff; box-shadow: 0 5px 15px rgba(17,61,54,.15); }
+.site-nav .site-nav-cta:hover { background: #16664f; color: #fff; }
+.site-nav-cta span { margin-left: 6px; }
+.site-header a:focus-visible, .site-header button:focus-visible { outline: 3px solid #6fd3b0; outline-offset: 3px; }
+@media (max-width: 600px) { .site-header { min-height: 64px; padding: 0 16px; }.site-brand { font-size: 17px; gap: 6px; }.site-brand-symbol { transform: rotate(-15deg) scale(.8); }.site-nav { gap: 9px; }.site-nav a, .site-nav button { font-size: 12px; }.site-nav .site-nav-cta { padding: 9px 10px; }.site-nav-cta span { display: none; } }

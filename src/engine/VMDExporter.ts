@@ -1,178 +1,55 @@
 import Encoding from "encoding-japanese";
-import * as THREE from "three";
+import { buildMotionTracks, type MotionData, type RestPose } from "./MotionTracks";
+
+const fps = 30;
+const recordBytes = 15 + 4 + 7 * 4 + 64;
+// Linear X/Y/Z/rotation between baked samples. The other three rows
+// repeat the control points shifted by one byte per VMD block.
+const interpolation = new Uint8Array(64);
+const points = [20, 20, 20, 20, 20, 20, 20, 20, 107, 107, 107, 107, 107, 107, 107, 107];
+for (let i = 0; i < 4; i++) interpolation.set(points.slice(i), 16 * i);
 
 export class VMDExporter {
-  static export(motion: any): Uint8Array {
-    const keyframes = motion.keyframes;
-
-    if (!keyframes || !Array.isArray(keyframes)) {
+  static export(motion: MotionData, rest?: RestPose): Uint8Array {
+    if (!Array.isArray(motion.keyframes)) {
       throw new Error("VMD export failed: motion.keyframes is missing");
     }
-
-    // Large temporary buffer
-    const buffer = new ArrayBuffer(1024 * 1024 * 10);
-    const view = new DataView(buffer);
-
-    let offset = 0;
-
-    // =====================================
-    // HEADER
-    // =====================================
-
-    const header = "Vocaloid Motion Data 0002";
-
-    for (let i = 0; i < header.length; i++) {
-      view.setUint8(offset++, header.charCodeAt(i));
+    const tracks = buildMotionTracks(motion, rest);
+    // Include the first frame on or after the end so that a fractional
+    // final interval never truncates the target. Sample each frame once.
+    const last = Math.ceil(tracks.duration * fps - 1e-8);
+    const count = (last + 1) * tracks.names.size;
+    if (!Number.isSafeInteger(count) || count < 0 || count > 0xffffffff) {
+      throw new Error("Invalid VMD motion length");
     }
-
-    while (offset < 30) {
-      view.setUint8(offset++, 0);
-    }
-
-    // =====================================
-    // MODEL NAME
-    // =====================================
-
-    const modelName = Encoding.convert("AI Motion", {
-      to: "SJIS",
-      type: "array",
-    }) as number[];
-
-    for (let i = 0; i < 20; i++) {
-      view.setUint8(offset++, modelName[i] || 0);
-    }
-
-    // =====================================
-    // COUNT TOTAL BONE KEYFRAMES
-    // =====================================
-
-    let boneFrameCount = 0;
-
-    for (const keyframe of keyframes) {
-      const boneNames = new Set<string>([
-        ...Object.keys(keyframe.bones ?? {}),
-        ...Object.keys(keyframe.positions ?? {}),
-      ]);
-
-      boneFrameCount += boneNames.size;
-    }
-
-    view.setUint32(offset, boneFrameCount, true);
-    offset += 4;
-
-    // =====================================
-    // WRITE BONE KEYFRAMES
-    // =====================================
-
-    for (const keyframe of keyframes) {
-      // VMD uses 30 FPS frame numbers
-      const frameIndex = Math.round(keyframe.time * 30);
-      const boneNames = new Set<string>([
-        ...Object.keys(keyframe.bones ?? {}),
-        ...Object.keys(keyframe.positions ?? {}),
-      ]);
-
-      for (const boneName of boneNames) {
-        const q = (keyframe.bones?.[boneName] ?? [0, 0, 0, 1]) as number[];
-        const position = (keyframe.positions?.[boneName] ?? [0, 0, 0]) as number[];
-
-        if (!Array.isArray(q) || q.length < 4) {
-          continue;
+    const bytes = new Uint8Array(54 + count * recordBytes + 5 * 4);
+    const view = new DataView(bytes.buffer);
+    const ascii = new TextEncoder();
+    bytes.set(ascii.encode("Vocaloid Motion Data 0002"));
+    bytes.set(ascii.encode("AI Motion"), 30);
+    view.setUint32(50, count, true);
+    const channels = Array.from(tracks.names, name => {
+      const encoded = Encoding.convert(name, { to: "SJIS", type: "array" }) as number[];
+      if (encoded.length > 15) throw new Error(`VMD bone name exceeds 15 bytes: ${name}`);
+      return { name, encoded };
+    });
+    // Resolve the body once per time, keeping the file in bone-major order.
+    for (let frame = 0; frame <= last; frame++) {
+      for (const [i, { name, encoded }] of channels.entries()) {
+        let offset = 54 + (i * (last + 1) + frame) * recordBytes;
+        const { position: p, rotation: q } = tracks.sample(name, Math.min(frame / fps, tracks.duration));
+        bytes.set(encoded, offset);
+        view.setUint32(offset + 15, frame, true);
+        offset += 19;
+        // Viewer (right-handed) to MMD (left-handed) at the file boundary.
+        for (const value of [p.x, p.y, -p.z, -q.x, -q.y, q.z, q.w]) {
+          view.setFloat32(offset, value, true);
+          offset += 4;
         }
-
-        // Normalize quaternion before export
-        const quat = new THREE.Quaternion(
-          q[0] ?? 0,
-          q[1] ?? 0,
-          q[2] ?? 0,
-          q[3] ?? 1
-        ).normalize();
-
-        // ==========================
-        // BONE NAME: 15 bytes Shift-JIS
-        // ==========================
-
-        const encodedName = Encoding.convert(boneName, {
-          to: "SJIS",
-          type: "array",
-        }) as number[];
-
-        for (let i = 0; i < 15; i++) {
-          view.setUint8(offset++, encodedName[i] || 0);
-        }
-
-        // ==========================
-        // FRAME NUMBER
-        // ==========================
-
-        view.setUint32(offset, frameIndex, true);
-        offset += 4;
-
-        // ==========================
-        // POSITION
-        // ==========================
-
-        view.setFloat32(offset, position[0] ?? 0, true);
-        offset += 4;
-
-        view.setFloat32(offset, position[1] ?? 0, true);
-        offset += 4;
-
-        view.setFloat32(offset, position[2] ?? 0, true);
-        offset += 4;
-
-        // ==========================
-        // QUATERNION ROTATION
-        // VMD order: x, y, z, w
-        // ==========================
-
-        view.setFloat32(offset, quat.x, true);
-        offset += 4;
-
-        view.setFloat32(offset, quat.y, true);
-        offset += 4;
-
-        view.setFloat32(offset, quat.z, true);
-        offset += 4;
-
-        view.setFloat32(offset, quat.w, true);
-        offset += 4;
-
-        // ==========================
-        // INTERPOLATION
-        // 64 bytes.
-        // Simple smooth-ish default.
-        // ==========================
-
-        for (let i = 0; i < 64; i++) {
-          view.setUint8(offset++, 20);
-        }
+        bytes.set(interpolation, offset);
       }
     }
-
-    // =====================================
-    // EMPTY MORPH FRAMES
-    // =====================================
-
-    view.setUint32(offset, 0, true);
-    offset += 4;
-
-    // =====================================
-    // EMPTY CAMERA FRAMES
-    // =====================================
-
-    view.setUint32(offset, 0, true);
-    offset += 4;
-
-    // =====================================
-    // EMPTY LIGHT FRAMES
-    // =====================================
-
-    view.setUint32(offset, 0, true);
-    offset += 4;
-
-    const arrayBuffer = buffer.slice(0, offset) as ArrayBuffer;
-
-    return new Uint8Array(arrayBuffer);
+    // The zero-filled trailer has empty morph, camera, light, shadow and IK lists.
+    return bytes;
   }
 }

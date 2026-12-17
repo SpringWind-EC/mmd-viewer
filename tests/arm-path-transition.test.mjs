@@ -43,11 +43,22 @@ test("wide arm and forearm sweeps require a continuing pose", () => {
 test("generator exposes staged arm and body controls allowed by validation", () => {
   const operators = motionProgramResponseSchema.properties.operators;
   assert.equal(operators.maxItems, 100);
+  const controls = (type) => operators.items.anyOf.find(
+    (variant) => variant.properties.type.const === type
+  ).properties;
+  const arm = controls("pose_arm");
   for (const key of ["continuous", "overhead"]) {
-    assert.ok(operators.items.properties[key], `${key} missing from response schema`);
+    assert.ok(arm[key], `${key} missing from pose_arm schema`);
   }
-  for (const key of ["pitch", "yaw", "roll", "forward", "outward", "upperArmRoll"]) {
-    assert.ok(operators.items.properties.from.properties[key], `${key} missing from staged from schema`);
+  for (const [type, fields] of [
+    ["pose_pelvis", ["pitch", "yaw", "roll"]],
+    ["pose_spine", ["pitch", "yaw", "roll"]],
+    ["pose_arm", ["forward", "outward", "upperArmRoll"]],
+  ]) {
+    const from = controls(type).from.anyOf.find((option) => option.type === "object");
+    for (const key of fields) {
+      assert.ok(from.properties[key], `${key} missing from ${type} starting pose`);
+    }
   }
 });
 

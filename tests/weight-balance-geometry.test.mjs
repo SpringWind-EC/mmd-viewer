@@ -7,6 +7,32 @@ import { Parser } from "three/examples/jsm/libs/mmdparser.module.js";
 import { compileMotionPlan } from "../src/engine/MotionCompiler.ts";
 import { MotionPlayer } from "../src/engine/MotionPlayer.ts";
 import { Bones } from "../src/engine/RigCalibration.ts";
+import { makeRig } from "./helpers/motion-rig.mjs";
+import { calibrateBody } from "../src/engine/BodyCalibration.ts";
+import { balanceSamples } from "./helpers/balance.mjs";
+
+test("turns alternate support and recover double support with relaxed free arms", () => {
+  const rig = makeRig();
+  const body = calibrateBody(rig.mesh);
+  const rows = rig.run({ duration: 2.4, operators: [{ type: "turn_body", yaw: 180 }] });
+  const balance = balanceSamples(rows, body);
+  const releases = [];
+  for (const [i, row] of balance.entries()) {
+    for (const s of ["右", "左"]) {
+      if (row.contact[s] !== "air" || balance[i - 1]?.contact[s] === "air") continue;
+      releases.push(s);
+      assert.ok((s === "右" ? row.left : 1 - row.left) > 0.55);
+    }
+  }
+  assert.deepEqual(releases, ["右", "左", "右", "左"]);
+  const last = balance.at(-1);
+  assert.equal(last.contact.右, "flat");
+  assert.equal(last.contact.左, "flat");
+  assert.ok(last.margin > 0 && Math.abs(last.left - 0.5) < 0.08);
+  for (const s of ["右", "左"]) {
+    assert.ok(rows.at(-1).p[s + "手首"][1] < rows[0].p[s + "手首"][1] - 1);
+  }
+});
 
 const file = readFileSync(new URL("../public/models/cyrene.pmx", import.meta.url));
 const parsed = new Parser().parsePmx(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), true);

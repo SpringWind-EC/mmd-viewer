@@ -5,6 +5,35 @@ import { Parser } from "three/examples/jsm/libs/mmdparser.module.js";
 import { Bones } from "../src/engine/RigCalibration.ts";
 import { runForwardPrimitive, stepPrimitive } from "../src/engine/primitives/lowerBody.ts";
 import { samplePrimitive } from "../src/engine/primitives/core.ts";
+import { makeRig } from "./helpers/motion-rig.mjs";
+import { calibrateBody } from "../src/engine/BodyCalibration.ts";
+
+test("ground contact adapts to different thigh, shin and shoe proportions", () => {
+  const base = calibrateBody(makeRig().mesh).legs.右;
+  const ankle = base.ankleHeight;
+  const knee = ankle - base.lower[1];
+  for (const [width, shin, thigh] of [[0.85, 1.18, 0.91], [1.17, 0.83, 1.11]]) {
+    const rig = makeRig(undefined, ([x, y, z]) => [
+      x * width,
+      y + (shin - 1) * Math.max(0, Math.min(y, knee) - ankle)
+        + (thigh - 1) * Math.max(0, Math.min(y, base.hip[1]) - knee),
+      z,
+    ]);
+    const leg = calibrateBody(rig.mesh).legs.右;
+    assert.ok(Math.abs(leg.shin - base.shin) > 0.3);
+    const rows = rig.run({ duration: 2, operators: [{
+      type: "place_foot", side: "left", offset: { right: 0, up: 0, forward: 1.8 },
+      startTime: 0.4, endTime: 1.5,
+    }] });
+    assert.ok(Math.max(...rows.map(r => r.sole.左)) > 0.3);
+    for (const r of rows) {
+      assert.ok(r.sole.右 >= -0.005 && r.sole.右 < 0.06);
+      for (const point of ["右toe", "右heel"]) {
+        assert.ok(r.p[point].every((v, i) => Math.abs(v - rows[0].p[point][i]) < 0.001));
+      }
+    }
+  }
+});
 
 const legD = [
   Bones.rightLegD, Bones.rightKneeD, Bones.rightAnkleD,

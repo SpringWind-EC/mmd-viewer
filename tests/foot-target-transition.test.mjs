@@ -71,3 +71,19 @@ test("an already lifted foot can sweep widely in a continuing segment", () => {
   const mesh = rig();
   assert.doesNotThrow(() => appendMotionProgram(compileMotionPlan(base, mesh), continuation, mesh));
 });
+
+test("a continuing lifted leg can raise its foot above the initial-placement limit", () => {
+  const base = { duration: 1, holdFinalPose: true, operators: [
+    { type: "place_foot", side: "left", offset: { right: 0, up: 1.3, forward: 0.5 } },
+  ] };
+  const continuation = { duration: 1, continuePrevious: true, holdFinalPose: true, operators: [
+    { type: "place_foot", side: "left", from: { right: 0, up: 0, forward: 0 },
+      offset: { right: -1.1, up: 3.1, forward: 1.5 } },
+  ] };
+  assert.equal(generatedProgramSchema.safeParse(continuation).success, true);
+  assert.equal(generatedProgramSchema.safeParse({ ...continuation, continuePrevious: false }).success, false);
+  const mesh = rig();
+  const motion = appendMotionProgram(compileMotionPlan(base, mesh), continuation, mesh);
+  assert.ok(motion.keyframes.at(-1).positions[Bones.leftFootIk][1] > 3,
+    "continuing foot reaches the authored high target");
+});

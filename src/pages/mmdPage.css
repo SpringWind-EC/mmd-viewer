@@ -10,7 +10,7 @@
 
 .mmd-controls {
   position: fixed;
-  top: 20px;
+  top: 96px;
   left: 20px;
   z-index: 50;
   pointer-events: auto;
@@ -41,6 +41,65 @@
 .mmd-export button:disabled { opacity: .62; cursor: not-allowed; }
 
 @media (max-width: 600px) {
-  .mmd-controls { top: 12px; left: 12px; }
+  .mmd-controls { top: 76px; left: 12px; }
   .mmd-export { right: 12px; bottom: 12px; }
+}
+
+.controls-toggle {
+  display: block;
+  margin-bottom: 8px;
+  padding: 11px 14px;
+  border: 1px solid #587475;
+  border-radius: 9px;
+  background: #102426;
+  color: #ebfaf9;
+  font: 600 13px/1.4 system-ui, sans-serif;
+  cursor: pointer;
+}
+.controls-toggle + #motion-input .motion-panel { max-height: calc(100dvh - 218px); }
+
+.model-view {
+  position: fixed;
+  z-index: 50;
+  top: 96px;
+  right: 20px;
+  color: #ebfaf9;
+  font: 600 13px/1.4 system-ui, sans-serif;
+}
+
+.model-view [role="group"] {
+  display: flex;
+  padding: 4px;
+  border: 1px solid #587475;
+  border-radius: 9px;
+  background: #102426;
+}
+
+.model-view button {
+  padding: 8px 14px;
+  border: 0;
+  background: transparent;
+  color: #c2d5d6;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 5px;
+}
+
+.model-view button[aria-pressed="true"] { background: #daf6ea; color: #125847; }
+.model-view button:focus-visible { outline: 2px solid #16ceec; }
+.model-sides { display: flex; justify-content: center; gap: 22px; margin-top: 9px; }
+.model-sides span::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #ff7939;
+}
+.model-sides span + span::before { background: #16ceec; }
+@media (max-width: 600px) {
+  .model-view { top: 76px; right: 12px; }
+  .controls-toggle { margin-bottom: 40px; padding-inline: 8px; }
+  .model-view button { padding-inline: 9px; }
 }

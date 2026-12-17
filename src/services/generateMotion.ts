@@ -7,26 +7,7 @@ export async function generateMotion(
 
   const text = await generateText("motion", prompt);
 
-  console.log(
-    "RAW GEMINI RESPONSE:",
-    text
-  );
-
-  // =========================================
-  // EXTRACT JSON
-  // =========================================
-
-  const match =
-    text.match(/\{[\s\S]*\}/);
-
-  if (!match) {
-
-    throw new Error(
-      "No JSON found in Gemini response"
-    );
-  }
-
-  const parsed = JSON.parse(match[0]);
+  const parsed = JSON.parse(text);
 
   // =========================================
   // VALIDATION PASS

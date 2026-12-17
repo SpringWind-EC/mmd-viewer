@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
-import { sampleVmdRotation } from '../qieqie-work/sample-vmd-rotation.mjs';
+import { sampleVmdRotation } from './helpers/sample-vmd-rotation.mjs';
 
 test('sparse VMD rotations sample by keyframe number in viewer coordinates', () => {
   const halfTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);

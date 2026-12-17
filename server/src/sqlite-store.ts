@@ -4,11 +4,11 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SavedPlan, Store, User } from "./types.js";
 
-type UserRow = { id: string; email: string; password_hash: string; created_at: string };
+type UserRow = { id: string; email: string; nickname: string; password_hash: string; created_at: string };
 type PlanRow = { id: string; title: string; plan: string; created_at: string; updated_at: string };
 
 function toUser(row: UserRow): User {
-  return { id: row.id, email: row.email, createdAt: row.created_at };
+  return { id: row.id, email: row.email, nickname: row.nickname, createdAt: row.created_at };
 }
 
 function toPlan(row: PlanRow): SavedPlan {
@@ -29,6 +29,7 @@ export function openSqliteStore(file: string): Store {
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL UNIQUE,
+      nickname TEXT NOT NULL DEFAULT '',
       password_hash TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
@@ -49,13 +50,17 @@ export function openSqliteStore(file: string): Store {
     CREATE INDEX IF NOT EXISTS motion_plans_owner_updated_idx
       ON motion_plans(owner_id, updated_at DESC);
   `);
+  const columns = db.prepare("PRAGMA table_info(users)").all() as { name: string }[];
+  if (!columns.some((column) => column.name === "nickname")) {
+    db.exec("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
+  }
 
   return {
     createUser(email, passwordHash) {
-      const user = { id: randomUUID(), email, createdAt: new Date().toISOString() };
+      const user = { id: randomUUID(), email, nickname: email.split("@")[0], createdAt: new Date().toISOString() };
       try {
-        db.prepare("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)")
-          .run(user.id, email, passwordHash, user.createdAt);
+        db.prepare("INSERT INTO users (id, email, nickname, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
+          .run(user.id, email, user.nickname, passwordHash, user.createdAt);
         return user;
       } catch (error) {
         if (error instanceof Error && error.message.includes("UNIQUE constraint failed: users.email")) return null;
@@ -72,6 +77,12 @@ export function openSqliteStore(file: string): Store {
         WHERE sessions.token_hash = ? AND sessions.expires_at > ?
       `).get(tokenHash, new Date().toISOString()) as UserRow | undefined;
       return row ? toUser(row) : null;
+    },
+    updateNickname(userId, nickname) {
+      const result = db.prepare("UPDATE users SET nickname = ? WHERE id = ?").run(nickname, userId);
+      if (!result.changes) return null;
+      const row = db.prepare("SELECT * FROM users WHERE id = ?").get(userId) as UserRow;
+      return toUser(row);
     },
     createSession(userId, tokenHash, expiresAt) {
       db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(new Date().toISOString());
